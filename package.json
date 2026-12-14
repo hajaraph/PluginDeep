@@ -1,0 +1,185 @@
+{
+  "name": "plugin-deep",
+  "displayName": "PluginDeep",
+  "description": "Chat indépendant pour DeepAI Code dans la barre latérale de VS Code et VSCodium sous Windows. Le panneau communique avec le serveur local de Desktop. Aucun onglet web ne s'ouvre au démarrage.",
+  "version": "0.7.38",
+  "publisher": "plugindeep-local",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./extension.js",
+  "icon": "media/logo.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/plugindeep/plugin-deep"
+  },
+  "license": "MIT",
+  "activationEvents": [
+    "pluginDeep.new",
+    "pluginDeep.history",
+    "pluginDeep.attach",
+    "pluginDeep.connect",
+    "pluginDeep.pair",
+    "pluginDeep.chatOpen",
+    "pluginDeep.manual",
+    "pluginDeep.copy",
+    "pluginDeep.browser",
+    "pluginDeep.close",
+    "pluginDeep",
+    "pluginDeep.chat"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  },
+  "dependencies": {
+    "diff": "9.0.0",
+    "highlight.js": "11.12.0",
+    "markdown-it": "15.0.3"
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "pluginDeep",
+          "title": "PluginDeep",
+          "icon": "logo.svg"
+        }
+      ]
+    },
+    "views": {
+      "pluginDeep": [
+        {
+          "type": "webview",
+          "id": "pluginDeep.chat",
+          "name": "DeepAI Code"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "category": "PluginDeep",
+        "title": "%new%",
+        "icon": "$(add)",
+        "command": "pluginDeep.new",
+        "enablement": "pluginDeep.open"
+      },
+      {
+        "category": "PluginDeep",
+        "title": "%history%",
+        "icon": "$(history)",
+        "command": "pluginDeep.history",
+        "enablement": "pluginDeep.open"
+      },
+      {
+        "category": "PluginDeep",
+        "title": "%attach%",
+        "icon": "$(attach)",
+        "command": "pluginDeep.attach"
+      },
+      {
+        "command": "pluginDeep.connect",
+        "category": "PluginDeep",
+        "title": "%connect%",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "pluginDeep.pair",
+        "category": "PluginDeep",
+        "title": "%pair%",
+        "enablement": "pluginDeep.open",
+        "icon": "$(key)"
+      },
+      {
+        "command": "pluginDeep.chatOpen",
+        "category": "PluginDeep",
+        "title": "%chatOpen%"
+      },
+      {
+        "command": "pluginDeep.manual",
+        "category": "PluginDeep",
+        "title": "%manual%"
+      },
+      {
+        "command": "pluginDeep.copy",
+        "category": "PluginDeep",
+        "title": "%copy%",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "pluginDeep.browser",
+        "category": "PluginDeep",
+        "title": "%browser%",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "pluginDeep.close",
+        "category": "PluginDeep",
+        "title": "%close%",
+        "icon": "$(close)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "when": "view == pluginDeep.chat",
+          "group": "navigation@1",
+          "command": "pluginDeep.history"
+        },
+        {
+          "when": "view == pluginDeep.chat",
+          "group": "navigation@2",
+          "command": "pluginDeep.new"
+        },
+        {
+          "command": "pluginDeep.pair",
+          "when": "view == pluginDeep.chat && pluginDeep.open",
+          "group": "server@2"
+        },
+        {
+          "command": "pluginDeep.manual",
+          "when": "view == pluginDeep.chat"
+        },
+        {
+          "command": "pluginDeep.copy",
+          "when": "view == pluginDeep.chat && pluginDeep.open",
+          "group": "editor@0"
+        },
+        {
+          "command": "pluginDeep.browser",
+          "when": "view == pluginDeep.chat && pluginDeep.open",
+          "group": "server@1"
+        },
+        {
+          "command": "pluginDeep.connect",
+          "when": "view == pluginDeep.chat",
+          "group": "server@0"
+        },
+        {
+          "command": "pluginDeep.close",
+          "when": "view == pluginDeep.chat && pluginDeep.open",
+          "group": "server@3"
+        }
+      ],
+      "editor/context": [
+        {
+          "when": "editorHasSelection",
+          "group": "navigation@98",
+          "command": "pluginDeep.attach"
+        },
+        {
+          "command": "pluginDeep.copy",
+          "when": "editorHasSelection",
+          "group": "navigation@99"
+        }
+      ]
+    }
+  },
+  "extensionKind": [
+    "ui"
+  ]
+}
