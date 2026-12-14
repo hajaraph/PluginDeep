@@ -1,0 +1,1463 @@
+const vscode = acquireVsCodeApi()
+const $ = selector => document.querySelector(selector)
+const input = $('#prompt')
+const preview = $('#image img')
+let reader
+const main = $('main')
+const activity = $('#activity')
+const toggle = $('#activity-toggle')
+const steps = $('#steps')
+const rows = new Map()
+const runs = new Map()
+const recaps = new Map()
+const modes = {
+  'approval-required': ['Demander', 'Demander une approbation', 'Vous validez les actions qui nécessitent une autorisation.'],
+  auto: ['Auto', 'Approuver pour moi', 'Le fournisseur évalue les actions et vous consulte en cas de doute.'],
+  'auto-accept-edits': ['Modifs auto', 'Accepter les modifications', 'Les fichiers du projet peuvent être modifiés sans confirmation.'],
+  'full-access': ['Accès complet', 'Accès complet', 'Commandes, fichiers et réseau sans approbation.']
+}
+const post = (type, text) => vscode.postMessage({ type, text })
+let state = {}, connection = 'connecting', attachment, issue, account, explanation = false
+let clock, lastEventAt, silent = false
+const durations = new Map()
+let translations = {}
+const t = text => Object.hasOwn(translations, text) ? translations[text] : text
+const effortLabel = label => document.documentElement.lang !== 'fr' ? label :
+  ({ Off: 'Désactivé', Low: 'Faible', Medium: 'Moyen', High: 'Élevé', 'Extra High': 'Très élevé', Default: 'Par défaut' })[label] || label
+
+function localize({ locale, translations: copy }) {
+  document.documentElement.lang = locale
+  translations = copy
+  for (const el of document.querySelectorAll('body *')) {
+    for (const name of ['title', 'aria-placeholder', 'aria-label']) {
+      if (el.hasAttribute(name)) el.setAttribute(name, t(el.getAttribute(name)))
+    }
+    if (!el.matches('#welcome button, h1, #earlier, #edit-queued span, #tool-state span')) continue
+    for (const node of el.childNodes) {
+      if (node.nodeType === Node.TEXT_NODE && node.data.trim()) node.data = t(node.data.trim())
+    }
+  }
+  update()
+}
+
+function notice(text, label, action) {
+  $('#notice').hidden = !text
+  $('#notice span').textContent = t(text) || ''
+  $('#action').hidden = !label
+  $('#action').textContent = t(label) || ''
+  $('#action').onclick = () => {
+    if (action === 'refresh') return post('refresh', state.runId)
+    if (action === 'resume') {
+      if (!input.textContent) input.textContent = lastPrompt
+      input.focus()
+      return update()
+    }
+    if (action !== 'dismiss') return post(action)
+    issue = ''
+    update()
+  }
+}
+
+function duration(ms) {
+  const seconds = Math.max(1, Math.round(ms / 1000))
+  return [Math.floor(seconds / 3600) + 'h', Math.floor(seconds / 60) % 60 + 'm', seconds % 60 + 's']
+    .filter(part => !part.startsWith('0')).join(' ')
+}
+
+function tick() {
+  const now = Date.now()
+  const waiting = now - lastEventAt >= 45000
+  if (silent !== waiting) {
+    silent = waiting
+    update()
+  }
+}
+
+function updateClock(data) {
+  if (!state.running) {
+    clearInterval(clock)
+    clock = lastEventAt = undefined
+    silent = false
+    return
+  }
+  const run = state.runId
+  if (!clock || activity.dataset.run !== String(run)) {
+    activity.dataset.run = run
+    toggle.setAttribute('aria-expanded', 'false')
+    lastEventAt = Date.parse(state.startedAt) || Date.now()
+    clock ??= setInterval(tick, 1000)
+  }
+  for (const events of [data.activities, data.messages]) {
+    for (const event of events || []) {
+      if (event.runId === run) lastEventAt = Math.max(lastEventAt, Date.parse(event.updatedAt) || Date.now())
+    }
+  }
+  tick()
+}
+
+const queueMenu = $('#queue-menu')
+let queueing = vscode.getState()?.queueing !== false
+let canSend = {}
+let queueButton, queueKey
+
+function queueToggleLabel() {
+  return t(queueing ? 'Désactiver la mise en file' : 'Activer la mise en file')
+}
+
+function toggleQueueing() {
+  queueing = !queueing
+  vscode.setState({ ...vscode.getState(), queueing })
+  queueMenu.hidePopover()
+  update()
+  input.focus()
+}
+
+$('#toggle-queue').onclick = toggleQueueing
+queueMenu.ontoggle = () => queueButton?.setAttribute('aria-expanded', String(queueMenu.matches(':popover-open')))
+
+function renderQueue() {
+  const key = JSON.stringify([state.queue, state.sending, state.ready, state.runId, state.phase, connection])
+  if (key === queueKey) return
+  queueKey = key
+  queueMenu.hidePopover()
+  const box = $('#queued-messages')
+  box.replaceChildren()
+  $('#outbox').hidden = !state.queue?.length
+  for (const [index, item] of (state.queue || []).entries()) {
+    const row = document.createElement('div')
+    row.className = 'queue-row'
+    const text = document.createElement('span')
+    const access = item.local && modes[item.runtimeMode]
+    text.textContent = item.label || t('En file d’attente')
+    text.title = [text.textContent, access && t(access[0]), item.local && t('En attente dans ce panneau jusqu’au changement d’accès.')].filter(Boolean).join('\n')
+    row.append(stepIcon('clock'), text)
+    const act = action => vscode.postMessage({ type: 'queueAction', action, id: item.id, target: state.runId })
+    const action = (type, title, label) => {
+      const button = document.createElement('button')
+      button.dataset.action = type
+      button.append(stepIcon(type))
+      if (label) button.append(t(label))
+      button.title = t(title)
+      button.setAttribute('aria-label', button.title + ' · ' + text.textContent)
+      button.disabled = state.sending || !state.ready || connection !== 'online'
+      button.onclick = () => act(type)
+      row.append(button)
+      return button
+    }
+    if (state.running && state.phase !== 'queued' && state.runId !== item.id) action('steer', 'Guider la tâche en cours avec ses réglages actuels', 'Guider')
+    else if (!state.running && !index && (item.local || item.held)) action('release', 'Reprendre la file', 'Envoyer')
+    action('cancel', 'Retirer de la file')
+    const more = action('options', 'Options du message')
+    more.popoverTargetElement = queueMenu
+    more.onclick = () => {
+      queueButton = more
+      const rect = more.getBoundingClientRect()
+      queueMenu.style.right = Math.max(6, window.innerWidth - rect.right) + 'px'
+      queueMenu.style.top = Math.min(rect.bottom + 4, window.innerHeight - 84) + 'px'
+      $('#toggle-queue span').textContent = queueToggleLabel()
+      $('#edit-queued').disabled = !item.editable
+      $('#edit-queued').onclick = () => {
+        queueMenu.hidePopover()
+        if (draftText() || attachment || reader || preview.hasAttribute('src')) {
+          input.focus()
+          return notice('Envoyez ou effacez le brouillon avant de modifier un message en attente.', 'Fermer', 'dismiss')
+        }
+        act('edit')
+      }
+    }
+    box.append(row)
+  }
+}
+
+function update() {
+  const online = connection === 'online'
+  $('#connection').textContent = { online: t('En ligne'), connecting: t('Connexion…'), offline: t('Hors ligne') }[connection]
+  document.body.classList.toggle('pending', Boolean(state.pending))
+  const busy = state.running || state.sending
+  activity.hidden = !state.running
+  const run = runs.get(state.runId)
+  toggle.disabled = !run?.steps.size
+  $('#working').textContent = [t('En cours'), effortLabel(state.activeEffort)].filter(Boolean).join(' · ')
+  $('#step-count').textContent = run?.stepCount || ''
+  const phase = { queued: t('En file d’attente'), preparing: t('Préparation'), starting: t('Démarrage'), waiting: t('En attente') }
+  const last = $('#messages').lastElementChild
+  const streaming = last?.dataset.run === state.runId && last?.getAttribute('aria-busy') === 'true'
+  const executing = run?.activeTools.size || ['running', 'pending', 'waiting'].includes(run?.list.lastElementChild?.dataset.status)
+  const tracking = state.running && !state.pending && !streaming && (!phase[state.phase] || state.phase === 'waiting')
+  const tools = $('#tool-state')
+  tools.firstElementChild.setAttribute('aria-current', String(Boolean(tracking && run?.activeTools.size)))
+  tools.lastElementChild.setAttribute('aria-current', String(Boolean(tracking && !run?.activeTools.size)))
+  const status = state.pending ? t(state.approval ? 'Approbation requise' : 'Votre réponse est attendue') :
+    phase[state.phase] || (streaming ? t('Réponse en cours') : executing ? t('Exécution en cours') : t('En attente de ') + (state.activeModel || 'DeepAI'))
+  const line = $('#phase')
+  if (line.textContent !== status) line.textContent = line.title = status
+  const pause = $('#stop')
+  const resume = state.goalStatus ? state.goalStatus === 'paused' : Boolean(state.taskPaused)
+  pause.hidden = !(state.goalStatus || state.running || resume)
+  pause.disabled = !online || !state.ready || !state.pauseTarget || state.sending
+  pause.dataset.resume = String(resume)
+  pause.title = t(state.goalStatus ? (resume ? 'Reprendre l’objectif' : 'Mettre en pause l’objectif') :
+    (resume ? 'Reprendre la tâche dans ce fil' : 'Mettre en pause en interrompant la génération'))
+  pause.setAttribute('aria-label', pause.title)
+  $('#image').hidden = !preview.hasAttribute('src')
+  $('#image').disabled = Boolean(state.sending)
+  $('#image').title = [t('Retirer l’image'), state.imageHint].filter(Boolean).join('\n')
+  const locked = !online || !state.ready || state.sending
+  const empty = Boolean(reader) || (!input.textContent.trim() && $('#image').hidden)
+  $('#send').hidden = state.running || (!pause.hidden && empty)
+  const followUp = state.running && state.runId && !locked && !empty
+  canSend = {
+    send: !state.running && !locked && !empty && state.model && state.project && !state.unavailable,
+    queue: followUp && queueing && state.model && !state.unavailable,
+    steer: followUp && state.phase !== 'queued'
+  }
+  $('#send').disabled = !canSend.send
+  input.setAttribute('aria-keyshortcuts', state.running && queueing ? 'Enter Control+Enter Meta+Enter' : 'Enter')
+  $('#project').disabled = !online || state.sending
+  $('#model').disabled = $('#thinking').disabled = locked
+  $('#mode').disabled = $('#model').disabled || !state.modes?.length
+  $('#more').disabled = !online || state.sending
+  $('#thinking').hidden = !state.levels?.length
+  $('#thinking').textContent = effortLabel(state.effort) || t('Réflexion')
+  $('#thinking').setAttribute('aria-label', t('Niveau de réflexion · ') + (effortLabel(state.effort) || t('Par défaut')))
+  input.setAttribute('aria-readonly', String(Boolean(state.sending)))
+  $('#file').hidden = !attachment
+  $('#file span').textContent = attachment?.name || ''
+  $('#project span').textContent = state.project || (online ? t('Choisir un projet') : t('Projet'))
+  $('#project').title = state.project || t('Choisir un projet')
+  $('#model span').textContent = state.model || (online ? t('Choisir un modèle') : t('Modèle'))
+  $('#model').title = [state.provider, state.model].filter(Boolean).join(' · ') || t('Choisir un modèle')
+  const mode = modes[state.mode] || modes['approval-required']
+  $('#mode span').textContent = t(mode[0])
+  $('#mode').dataset.mode = state.mode
+  $('#mode').dataset.tip = t('Modifier les autorisations')
+  $('#mode').setAttribute('aria-label', $('#mode').dataset.tip + ' · ' + t(mode[1]))
+  $('#provider').textContent = state.provider || ''
+  $('#title').hidden = !state.title
+  $('#title').textContent = state.title || ''
+  $('#welcome').hidden = rows.size > 0 || Boolean(busy)
+  if (connection === 'offline') notice(issue || 'Panneau déconnecté.', 'Reconnecter', 'reconnect')
+  else if (issue) notice(issue, account ? 'Ouvrir DeepAI' : 'Fermer', account ? 'official' : 'dismiss')
+  else if (online && !state.project) notice('Choisissez un dossier pour commencer.', 'Choisir', 'project')
+  else if (state.approval) notice(t(state.approval) + t(' en attente de votre accord.'), 'Examiner', 'review')
+  else if (state.pending) notice('Une demande attend votre validation.', 'Examiner dans DeepAI', 'official')
+  else if (state.submitting && !state.running) notice(state.submitting)
+  else if (state.running && silent) notice('Aucune activité reçue depuis au moins 45 s. La tâche reste en cours.', 'Actualiser le fil', 'refresh')
+  else if (state.failure) {
+    const resume = state.failed && !state.unavailable && lastPrompt && !input.textContent
+    notice(state.failure, resume ? 'Reprendre le message' : 'Vérifier dans DeepAI', resume ? 'resume' : 'official')
+  }
+  else if (state.taskPaused) notice('Tâche en pause. ▶ envoie une demande de reprise dans ce fil.')
+  else if (state.phase === 'interrupted' && lastPrompt && !input.textContent) notice('Tâche interrompue.', 'Reprendre le message', 'resume')
+  else if (online && state.needsAccount) notice('Aucun modèle connecté.', 'Se connecter à DeepAI', 'official')
+  else notice()
+}
+
+function inline(element, text) {
+  for (const bit of text.split(/(\x60[^\x60\n]+\x60|\*\*[^*\n]+\*\*)/g)) {
+    if (bit.startsWith('`') && bit.endsWith('`') && bit.length > 2) {
+      const code = document.createElement('code')
+      code.textContent = bit.slice(1, -1)
+      element.append(code)
+    } else if (bit.startsWith('**') && bit.endsWith('**') && bit.length > 4) {
+      const strong = document.createElement('strong')
+      strong.textContent = bit.slice(2, -2)
+      element.append(strong)
+    } else element.append(bit)
+  }
+}
+
+const viewer = $('#viewer')
+viewer.onclick = () => viewer.close()
+viewer.onclose = () => $('#viewer img').removeAttribute('src')
+const thumbnails = new IntersectionObserver(entries => {
+  for (const { target, isIntersecting } of entries) {
+    if (!isIntersecting || !target.isConnected) continue
+    thumbnails.unobserve(target)
+    post('previewImage', target.dataset.image)
+  }
+}, { root: main })
+
+function showThumbnail({ id, dataUrl }) {
+  for (const file of main.querySelectorAll('.thumbnail:disabled')) {
+    if (file.dataset.image !== id) continue
+    const img = new Image()
+    img.alt = file.title
+    img.onload = () => {
+      if (!file.isConnected) return
+      const follow = main.scrollHeight - main.clientHeight - main.scrollTop < 56
+      file.replaceChildren(img)
+      file.disabled = false
+      if (follow) main.scrollTop = main.scrollHeight
+    }
+    file.onclick = () => {
+      $('#viewer img').alt = img.alt
+      $('#viewer img').src = img.src
+      viewer.showModal()
+    }
+    img.src = dataUrl
+  }
+}
+
+function mentionToken({ path, absolute, id, name, displayName, trigger = '/', value, line, folder }) {
+  const token = document.createElement(id || value ? 'button' : 'span')
+  const label = document.createElement('span')
+  label.textContent = name ? displayName || name : path.split('/').pop()
+  token.className = 'mention'
+  token.dataset.ext = name ? '✦' : folder ? '▰' : label.textContent.match(/\.([a-z0-9]{1,2})[a-z0-9]*$/i)?.[1].toUpperCase() || '≡'
+  token.title = name ? '/' + name : (absolute || path) + (line ? ':' + line : '')
+  token.append(label)
+  if (id || value) {
+    token.setAttribute('aria-label', t(name ? 'Ouvrir le Skill' : folder ? 'Ouvrir le dossier' : 'Ouvrir le fichier') + ' ' + (name ? label.textContent : value || path))
+    token.onclick = () => id ? post('openMention', id) : vscode.postMessage({ type: 'openPath', text: value, folder })
+  } else {
+    token.contentEditable = 'false'
+    token.dataset.value = name ? trigger + name : /\s/.test(path) ? '@"' + path + '"' : '@' + path
+  }
+  return token
+}
+
+function draftText() {
+  const copy = input.cloneNode(true)
+  for (const token of copy.querySelectorAll('.mention')) {
+    token.replaceWith(token.dataset.value)
+  }
+  return copy.textContent.trim()
+}
+
+const languageNames = new Map([
+  ['js', 'JavaScript'], ['javascript', 'JavaScript'], ['ts', 'TypeScript'], ['typescript', 'TypeScript'],
+  ['py', 'Python'], ['python', 'Python'], ['md', 'Markdown'], ['markdown', 'Markdown'], ['json', 'JSON'],
+  ['html', 'HTML'], ['css', 'CSS'], ['sql', 'SQL'], ['sh', 'Shell'], ['bash', 'Bash'], ['yaml', 'YAML'],
+  ['ps1', 'PowerShell'], ['powershell', 'PowerShell'], ['cpp', 'C++'], ['csharp', 'C#'], ['diff', 'Diff']
+])
+const alertNames = { note: 'Remarque', tip: 'Conseil', important: 'Important', warning: 'Avertissement', caution: 'Prudence' }
+
+function decorateBlock(pre, id, index, streaming) {
+  const block = $('#code-template').content.firstElementChild.cloneNode(true)
+  const code = pre.firstElementChild
+  const lang = code.className.match(/\blanguage-([^\s]+)/)?.[1] || 'text'
+  const label = /^(text|txt|plain|plaintext)$/i.test(lang) ? t('Texte brut') : languageNames.get(lang.toLowerCase()) || lang
+  block.querySelector('strong').textContent = label
+  pre.tabIndex = 0
+  pre.setAttribute('aria-label', label)
+  for (const button of block.querySelectorAll('button')) {
+    const type = button.className
+    button.disabled = Boolean(streaming || !code.textContent.trim())
+    button.title = t(type === 'copyBlock' ? 'Copier le bloc' : 'Insérer dans l’éditeur')
+    button.setAttribute('aria-label', button.title)
+    button.onclick = () => vscode.postMessage({ type, id, index })
+  }
+  pre.replaceWith(block)
+  block.append(pre)
+}
+
+const pathRequests = new Map()
+let pathRequestId = 0
+
+function linkPaths(body) {
+  const nodes = new Map()
+  function remember(value, node) {
+    if (!nodes.has(value)) nodes.set(value, [])
+    nodes.get(value).push(node)
+  }
+  for (const link of body.querySelectorAll('a[href]')) {
+    const href = link.getAttribute('href')
+    if (nodes.size >= 100 || !href || /^(?:#|\/|[a-z][\w+.-]*:)/i.test(href)) continue
+    let value
+    try { value = decodeURIComponent(href) } catch { continue }
+    const file = value.replace(/[\\/]+$/, '').split(/[\\/]/).pop().replace(/#L\d+(?:-L?\d+)?$/i, '')
+    if (link.textContent !== file && link.textContent !== value) continue
+    remember(value, { node: link, folder: /[\\/]$/.test(value) })
+  }
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
+  const texts = []
+  while (walker.nextNode()) {
+    if (!walker.currentNode.parentElement.closest('a,pre,button')) texts.push(walker.currentNode)
+  }
+  for (const text of texts) {
+    const inline = text.parentElement.matches('code')
+    const matches = inline ? [text.data] :
+      text.data.match(/(?<![\w./\\:-])(?:[A-Za-z]:[\\/]|\.?[\\/])?(?:(?:[\w.-]+[\\/])*[\w-]+(?:\.[\w-]+)+(?:#L\d+|:\d+)?|(?:[\w.-]+[\\/])*[\w-]+[\\/])/gu) || []
+    let tail = text
+    for (const value of matches) {
+      if (nodes.size >= 100 || value.length > 2048 || !/[.\\/]/.test(value)) continue
+      if (inline) {
+        remember(value, { node: text.parentElement, folder: /[\\/]$/.test(value) })
+        continue
+      }
+      const part = tail.splitText(tail.data.indexOf(value))
+      tail = part.splitText(value.length)
+      remember(value, { node: part, folder: /[\\/]$/.test(value) })
+    }
+  }
+  if (!nodes.size) return
+  pathRequests.set(++pathRequestId, nodes)
+  vscode.postMessage({ type: 'resolvePaths', text: [...nodes.keys()], requestId: pathRequestId })
+}
+
+function showPaths({ paths, requestId }) {
+  const nodes = pathRequests.get(requestId)
+  pathRequests.delete(requestId)
+  for (const ref of paths) {
+    for (const { node, folder } of nodes?.get(ref.value) || []) {
+      if (node.isConnected) node.replaceWith(mentionToken({ ...ref, folder }))
+    }
+  }
+}
+
+function decorateMarkdown(body, id, streaming) {
+  if (!streaming) linkPaths(body)
+  body.querySelectorAll('pre > code').forEach((code, index) => decorateBlock(code.parentElement, id, index, streaming))
+  for (const table of body.querySelectorAll('table')) {
+    const region = document.createElement('div')
+    region.className = 'table-scroll'
+    region.tabIndex = 0
+    region.setAttribute('role', 'region')
+    region.setAttribute('aria-label', t('Tableau'))
+    table.replaceWith(region)
+    region.append(table)
+  }
+  for (const item of body.querySelectorAll('li[data-task]')) {
+    const box = document.createElement('input')
+    box.type = 'checkbox'
+    box.disabled = true
+    box.checked = item.dataset.task === 'done'
+    box.setAttribute('aria-label', item.textContent.trim().split('\n')[0])
+    item.prepend(box)
+  }
+  for (const quote of body.querySelectorAll('blockquote[data-alert]')) {
+    const title = document.createElement('strong')
+    title.textContent = t(alertNames[quote.dataset.alert])
+    quote.prepend(title)
+  }
+  body.addEventListener('click', event => {
+    const link = event.target.closest('a[href]')
+    if (!link) return
+    event.preventDefault()
+    const href = link.getAttribute('href')
+    if (!href.startsWith('#')) return post('link', href)
+    let anchor
+    try { anchor = decodeURIComponent(href.slice(1)).toLowerCase() } catch { return }
+    const used = new Set()
+    for (const heading of body.querySelectorAll('h1,h2,h3,h4,h5,h6')) {
+      const slug = heading.textContent.trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}_\s-]/gu, '').replace(/\s+/g, '-')
+      let key = slug
+      for (let i = 1; used.has(key); i++) key = slug + '-' + i
+      if (key === anchor) return heading.scrollIntoView({ block: 'start' })
+      used.add(key)
+    }
+  })
+}
+
+function motionEnabled() {
+  return !document.body.classList.contains('vscode-reduce-motion') && !matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+function animateContinuation(previous, body, source) {
+  const count = previous.childElementCount
+  for (const block of previous.querySelectorAll(':scope > .enter')) {
+    const next = body.children[block.index]
+    if (next) enterBlock(next, block.index, block.startedAt)
+  }
+  for (let i = count; i < body.childElementCount; i++) enterBlock(body.children[i], i)
+  if (!count || count !== body.childElementCount || body.parentElement.classList.contains('enter')) return
+  const last = body.lastElementChild
+  if (last.tagName !== 'P' || last.classList.contains('enter')) return
+  const before = previous.lastElementChild.textContent
+  const after = last.textContent
+  if (before === after) return
+  if (!after.startsWith(before)) {
+    if (!previous.source || !source.startsWith(previous.source)) enterBlock(last, count - 1)
+    return
+  }
+  const tail = last.lastChild
+  const added = after.length - before.length
+  if (tail?.nodeType !== Node.TEXT_NODE || added > tail.length) return
+  const span = document.createElement('span')
+  span.className = 'reply-tail'
+  const text = tail.splitText(tail.length - added)
+  text.replaceWith(span)
+  span.append(text)
+}
+
+// Le Markdown est recréé à chaque fragment. Garder le départ de la transition en cours.
+function enterBlock(block, index, startedAt = performance.now()) {
+  block.index = index
+  block.startedAt = startedAt
+  block.style.animationDelay = (startedAt - performance.now()) + 'ms'
+  block.classList.add('enter')
+}
+
+function messageRow({ id, role, text, markdownHtml, streaming, runId, model, images, imageHint, mentions, sentAt, canRevert }, animate) {
+  if (role === 'user') lastPrompt = text
+  let row = rows.get(id)
+  const motion = animate && role === 'assistant' && motionEnabled()
+  const entering = motion && (!row || row.hidden)
+  if (!row) {
+    row = document.createElement('article')
+    row.className = role
+    rows.set(id, row)
+    $('#messages').append(row)
+  }
+  const scrolls = [...row.querySelectorAll('pre,.table-scroll')].map(el => el.scrollLeft)
+  const previous = motion && !entering && row.querySelector('.markdown')
+  for (const file of row.querySelectorAll('.thumbnail')) thumbnails.unobserve(file)
+  row.replaceChildren()
+  if (runId) row.dataset.run = runId
+  row.setAttribute('aria-busy', String(streaming))
+  let content = row
+  let actions
+  if (role === 'user') {
+    content = document.createElement('div')
+    content.className = 'bubble'
+    actions = document.createElement('footer')
+    row.append(content, actions)
+    if (sentAt && Number.isFinite(Date.parse(sentAt))) {
+      const time = document.createElement('time')
+      time.dateTime = sentAt
+      time.textContent = new Date(sentAt).toLocaleTimeString(document.documentElement.lang, { hour: 'numeric', minute: '2-digit' })
+      actions.append(time)
+    }
+    if (canRevert) {
+      const revert = document.createElement('button')
+      revert.className = 'revert'
+      revert.title = t('Modifier à partir de ce message')
+      revert.setAttribute('aria-label', revert.title)
+      revert.append(stepIcon('revert'))
+      revert.onclick = () => {
+        if (attachment || reader || preview.hasAttribute('src')) return notice('Retirez la pièce jointe du brouillon avant de revenir à ce message.', 'Fermer', 'dismiss')
+        post('revertMessage', id)
+      }
+      actions.append(revert)
+    }
+  }
+  for (const image of images || []) {
+    const file = document.createElement('button')
+    file.className = 'thumbnail'
+    file.dataset.image = image.id
+    file.disabled = true
+    file.title = [image.name, imageHint].filter(Boolean).join('\n')
+    file.textContent = '📎 ' + image.name
+    content.append(file)
+    thumbnails.observe(file)
+  }
+  if (role === 'assistant') {
+    row.hidden = !text?.trim() && !images?.length
+    if (entering && !row.hidden) row.classList.add('enter')
+    if (runId && !row.hidden) {
+      const run = activityGroup(runId, row)
+      if (!run.replies.has(row)) {
+        if (run.last) run.box.append(run.last)
+        run.replies.add(row)
+        run.last = row
+      }
+    }
+    actions = document.createElement('div')
+    actions.className = 'agent'
+    actions.textContent = model || state.model || 'DeepAI'
+    row.append(actions)
+  }
+  if (actions && !streaming && text?.trim()) {
+    const copy = $('#code-template').content.querySelector('.copyBlock').cloneNode(true)
+    copy.className = 'copyReply'
+    copy.title = t(role === 'user' ? 'Copier le message' : 'Copier la réponse en Markdown')
+    copy.setAttribute('aria-label', copy.title)
+    copy.onclick = () => vscode.postMessage({ type: 'copyReply', id })
+    actions.append(copy)
+  }
+  if (['assistant', 'user'].includes(role) && typeof markdownHtml === 'string') {
+    const body = document.createElement('div')
+    body.className = 'markdown'
+    body.innerHTML = markdownHtml
+    decorateMarkdown(body, id, streaming)
+    if (mentions) {
+      const paths = new Map(mentions.map(m => ['t3-context://v1/' + (m.name ? 'skill/' : 'mention/') + m.id, m]))
+      for (const link of body.querySelectorAll('a[href]')) {
+        const ref = paths.get(link.getAttribute('href'))
+        if (ref) link.replaceWith(mentionToken(ref))
+      }
+    }
+    content.append(body)
+    if (role === 'assistant' && streaming) body.source = text
+    if (previous) animateContinuation(previous, body, text)
+    if (scrolls.some(Boolean)) body.querySelectorAll('pre,.table-scroll').forEach((el, i) => { el.scrollLeft = scrolls[i] || 0 })
+    return
+  }
+  const parts = text.split(/^`{3,}[^\n]*\n?/gm)
+  parts.forEach((part, i) => {
+    if (i % 2 === 0) inline(content, part)
+    else {
+      const pre = document.createElement('pre')
+      pre.textContent = part.trimEnd()
+      content.append(pre)
+    }
+  })
+}
+
+const stepStatus = {
+  idle: 'En attente', pending: 'En attente', waiting: 'En attente', running: 'En cours',
+  completed: 'Terminé', cancelled: 'Annulé', interrupted: 'Interrompu', failed: 'Échec'
+}
+
+const clockPath = 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2'
+const stepIcons = {
+  clock: clockPath,
+  system_notice: clockPath,
+  steer: 'M3 6v6h17m-4-4 4 4-4 4',
+  revert: 'M9 4 3 10l6 6M4 10h11a5 5 0 0 1 0 10h-3',
+  release: 'M12 20V4m-7 7 7-7 7 7',
+  cancel: 'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7',
+  options: 'M5 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0m8 0a1 1 0 1 1-2 0 1 1 0 1 1 2 0m8 0a1 1 0 1 1-2 0 1 1 0 1 1 2 0',
+  tools: 'M3 19l9-9 3 3-9 9zM8 6l4-4 6 2 4 5-4 4-6-6z',
+  read: 'M2 12Q12-3 22 12Q12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+  dynamic_tool: 'M21 6a6 6 0 0 1-7 8l-7 7a3 3 0 0 1-4-4l7-7a6 6 0 0 1 8-7l-4 4 3 3z',
+  command_execution: 'M4 5l7 7-7 7m9 0h7',
+  file_change: 'M4 16 17 3l4 4L8 20l-5 1zM14 6l4 4',
+  file_search: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6',
+  web_search: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2q-8 10 0 20 8-10 0-20',
+  reasoning: 'M9 17c0-4-4-4-4-9a7 7 0 0 1 14 0c0 5-4 5-4 9zM10 21h4',
+  todo_list: 'M2 6l2 2 4-5m3 3h10M2 16l2 2 4-5m3 3h10',
+  proposed_plan: 'M5 2h10l4 4v16H5zM9 11h6m-6 5h6',
+  approval_request: 'M12 2l9 4v6q0 6-9 10-9-4-9-10V6zM8 12l3 3 5-6',
+  user_input_request: 'M3 4h18v13H9l-6 5zM10 9a2 2 0 1 1 3 1l-1 1m0 3h.1',
+  checkpoint: 'M3 4v6h6M3 10a9 9 0 1 1 1 7m8-10v5l4 2',
+  compaction: 'M4 3l8 6 8-6M4 21l8-6 8 6',
+  subagent: 'M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21a8 7 0 0 1 16 0'
+}
+
+function stepIcon(type) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('aria-hidden', 'true')
+  const path = document.createElementNS(svg.namespaceURI, 'path')
+  path.setAttribute('d', stepIcons[type] || stepIcons.dynamic_tool)
+  svg.append(path)
+  return svg
+}
+
+function showRead(pre, path, output) {
+  pre.className = 'read-output'
+  pre.textContent = output.startsWith(path + '\n') ? output : path + '\n\n' + output
+}
+
+function renderStep(row, animate, previousStep) {
+  const { status, label, detail, command, toolInput, cwd, exitCode, readPath: path, readOutput } = row.step
+  const expanded = row.querySelector('.activity-details')?.open
+  const caption = document.createElement('span')
+  caption.className = 'activity-label'
+  if (path) {
+    const file = document.createElement('button')
+    file.className = 'file-link'
+    file.title = path
+    file.onclick = () => post('openPath', path)
+    file.textContent = path.split(/[\\/]/).slice(-2).join('/')
+    caption.append(t(status === 'running' ? 'Lecture en cours' : 'Lecture'), ' ', file)
+  } else if (row.step.type === 'file_change' && status === 'completed' && detail) {
+    const file = document.createElement('button')
+    file.className = 'file-link'
+    file.textContent = detail
+    file.onclick = () => vscode.postMessage({ type: 'openStep', text: row.step.runId, id: row.step.id })
+    caption.append(t(label) + ' · ', file)
+  } else {
+    caption.textContent = [t(label), command || (label === 'Demande d’approbation' ? t(detail) : detail)].filter(Boolean).join(' · ')
+  }
+  if (row.classList.contains('tool-step')) {
+    const shimmer = document.createElement('span')
+    shimmer.append(...caption.childNodes)
+    caption.append(shimmer)
+  }
+  let icon = row.step.type
+  if (icon === 'dynamic_tool') {
+    if (/^(read|read_file)$/i.test(detail)) icon = 'read'
+    else if (/search|grep|glob|find/i.test(detail)) icon = 'file_search'
+    else if (/^(write|edit|apply_patch)$/i.test(detail)) icon = 'file_change'
+    else if (label === 'Historique consulté') icon = 'checkpoint'
+  }
+  if (row.dataset.icon !== icon) {
+    const symbol = stepIcon(icon)
+    if (animate) symbol.classList.add('enter')
+    row.querySelector('svg')?.remove()
+    row.prepend(symbol)
+    row.dataset.icon = icon
+  }
+  const previous = row.querySelector('.activity-label')
+  if (previous?.classList.contains('enter')) caption.classList.add('enter')
+  if (!previous?.isEqualNode(caption)) {
+    const commandReady = command && !previousStep?.command
+    caption.classList.toggle('enter', animate && (!previous || commandReady || !caption.textContent.startsWith(previous.textContent)))
+    if (previous) previous.replaceWith(caption)
+    else row.append(caption)
+  }
+  row.querySelector('.activity-details')?.remove()
+  const extra = [toolInput && t('Arguments') + ':\n' + toolInput,
+    cwd && t('Répertoire') + ': ' + cwd,
+    Number.isInteger(exitCode) && t('Code de sortie') + ': ' + exitCode].filter(Boolean).join('\n\n')
+  if (extra) {
+    const details = document.createElement('details')
+    details.className = 'activity-details'
+    details.open = Boolean(expanded)
+    const summary = document.createElement('summary')
+    summary.title = t('Détails')
+    summary.setAttribute('aria-label', t('Détails') + ' · ' + caption.textContent)
+    const pre = document.createElement('pre')
+    if (readOutput != null) showRead(pre, path, readOutput)
+    else pre.textContent = extra
+    if (row.step.deferredRead) details.ontoggle = () => {
+      if (!details.open || !details.isConnected) return
+      details.ontoggle = null
+      post('loadRead', row.step.id)
+    }
+    details.append(summary, pre)
+    row.append(details)
+  }
+  row.dataset.status = status
+  row.title = t(stepStatus[status]) || ''
+  row.setAttribute('aria-label', caption.textContent + ' · ' + row.title)
+}
+
+function activityGroup(runId, reply) {
+  let run = runs.get(runId)
+  if (!run) {
+    const box = document.createElement('details')
+    const summary = document.createElement('summary')
+    const list = document.createElement('ol')
+    list.className = 'activity-list'
+    box.className = 'progress'
+    const count = document.createElement('span')
+    summary.append(stepIcon('tools'), count)
+    box.append(summary, list)
+    if (reply) reply.before(box)
+    else {
+      const prompt = [...rows.values()].find(row => row.dataset.run === runId && row.className === 'user')
+      if (prompt) prompt.after(box)
+      else $('#messages').append(box)
+    }
+    run = { box, list, caption: count, steps: new Map(), replies: new Set(), activeTools: new Set() }
+    runs.set(runId, run)
+  }
+  return run
+}
+
+function activityRow(step, animate) {
+  const { id, runId, ordinal } = step
+  const run = activityGroup(runId)
+  let row = run.steps.get(id)
+  if (!row) {
+    row = document.createElement('li')
+    row.dataset.order = ordinal
+    const next = [...run.list.children].find(li => Number(li.dataset.order) > ordinal)
+    run.list.insertBefore(row, next || null)
+    run.steps.set(id, row)
+  }
+  if (row.step && ['type', 'status', 'label', 'detail', 'command', 'toolInput', 'cwd', 'exitCode', 'readOutput', 'deferredRead'].every(key => row.step[key] === step[key])) return
+  const previous = row.step
+  const live = animate && state.running && runId === state.runId && row === run.list.lastElementChild
+  const slide = live && !previous && row.previousElementSibling && toggle.getAttribute('aria-expanded') === 'false'
+  row.step = step
+  const tool = ['command_execution', 'dynamic_tool', 'file_search', 'web_search', 'file_change'].includes(step.type)
+  row.classList.toggle('tool-step', tool)
+  if (tool && step.status === 'running') run.activeTools.add(id)
+  else run.activeTools.delete(id)
+  renderStep(row, live && !slide && !row.classList.contains('arriving'), previous)
+  if (slide && motionEnabled()) {
+    row.previousElementSibling.classList.remove('arriving')
+    row.classList.add('arriving')
+  }
+  run.changed = true
+  if (step.label === 'Historique consulté' && !run.historyNote) {
+    const note = document.createElement('div')
+    note.className = 'history-note'
+    const fresh = document.createElement('button')
+    fresh.textContent = t('Nouveau fil sans historique')
+    fresh.title = t('Utiliser les réglages par défaut de DeepAI. Le fil actuel reste disponible.')
+    fresh.onclick = () => post('new')
+    note.append(t('Historique consulté'), ' · ', fresh)
+    run.box.after(note)
+    run.historyNote = note
+  }
+}
+
+function fileStats(files) {
+  const numbers = document.createElement('span')
+  numbers.className = 'numbers'
+  for (const [key, tag, sign] of [['additions', 'ins', '+'], ['deletions', 'del', '−']]) {
+    if (!files.every(file => Number.isInteger(file[key]))) continue
+    const value = document.createElement(tag)
+    value.textContent = sign + files.reduce((total, file) => total + file[key], 0)
+    numbers.append(value)
+  }
+  return numbers
+}
+
+function changeCard({ runId, files, canView, canUndo }) {
+  const old = recaps.get(runId)
+  const expanded = old?.querySelector('.more-files').getAttribute('aria-expanded') === 'true'
+  old?.remove()
+  recaps.delete(runId)
+  if (!files.length) return
+  const card = $('#changes-template').content.firstElementChild.cloneNode(true)
+  recaps.set(runId, card)
+  card.querySelector('strong').textContent = t(files.length === 1 ? '1 fichier modifié' : '{n} fichiers modifiés').replace('{n}', files.length)
+  card.querySelector('.changes-count').append(fileStats(files))
+  const undo = card.querySelector('.undo')
+  undo.textContent = t('Annuler')
+  undo.dataset.available = String(canUndo)
+  undo.onclick = () => post('undoChanges', runId)
+  const view = card.querySelector('.view')
+  view.textContent = t('Voir les modifications')
+  view.disabled = !canView
+  view.onclick = () => post('viewChanges', runId)
+  const list = card.querySelector('.changes-list')
+  files.forEach((file, index) => {
+    const button = document.createElement('button')
+    const label = document.createElement('span')
+    label.textContent = file.path
+    button.title = file.path
+    button.append(label, fileStats([file]))
+    button.onclick = () => vscode.postMessage({ type: 'openChange', text: runId, index })
+    list.append(button)
+  })
+  const more = card.querySelector('.more-files')
+  more.hidden = files.length <= 3
+  const setExpanded = open => {
+    more.setAttribute('aria-expanded', String(open))
+    more.textContent = open ? t('Afficher moins') :
+      t(files.length === 4 ? 'Voir 1 autre fichier' : 'Voir {n} autres fichiers').replace('{n}', files.length - 3)
+  }
+  setExpanded(expanded)
+  more.onclick = () => setExpanded(more.getAttribute('aria-expanded') !== 'true')
+}
+
+function placeChanges() {
+  if (!recaps.size) return
+  const anchors = new Map()
+  for (const row of rows.values()) anchors.set(row.dataset.run, row)
+  for (const [id, card] of recaps) {
+    const run = runs.get(id)
+    const row = anchors.get(id)
+    const anchor = run?.last || run?.historyNote || run?.box || row
+    if (!anchor) continue
+    if (anchor.nextElementSibling !== card) anchor.after(card)
+    card.hidden = state.running && state.runId === id
+    const undo = card.querySelector('.undo')
+    undo.disabled = undo.dataset.available !== 'true' || state.runId !== id || !state.ready || state.running || state.sending
+  }
+}
+
+for (const event of ['animationend', 'animationcancel']) {
+  $('#messages').addEventListener(event, e => {
+    if (e.animationName === 'step-in') e.target.classList.remove('enter')
+  })
+  steps.addEventListener(event, e => {
+    if (e.animationName === 'step-arrive') e.target.classList.remove('arriving')
+  })
+}
+
+function followSteps() {
+  const list = steps.firstElementChild
+  if (list && toggle.getAttribute('aria-expanded') === 'true') list.scrollTop = list.scrollHeight
+}
+
+toggle.onclick = () => {
+  const follow = main.scrollHeight - main.clientHeight - main.scrollTop < 56
+  toggle.setAttribute('aria-expanded', String(toggle.getAttribute('aria-expanded') !== 'true'))
+  followSteps()
+  if (follow) main.scrollTop = main.scrollHeight
+}
+
+function refreshActivity() {
+  for (const [runId, run] of runs) {
+    const live = Boolean(state.running && state.runId === runId)
+    if (run.live !== live) {
+      run.live = live
+      run.box.open = live
+      if (live) steps.append(run.list)
+      else run.caption.parentElement.after(run.list)
+    }
+    const notes = Math.max(0, run.replies.size - 1)
+    run.stepCount = run.steps.size ? run.steps.size + (run.steps.size === 1 ? t(' étape') : t(' étapes')) : ''
+    const count = [!live && run.stepCount, notes > 0 &&
+      t(notes === 1 ? '1 message intermédiaire' : '{n} messages intermédiaires').replace('{n}', notes)].filter(Boolean).join(' · ')
+    run.box.hidden = !count
+    if (!live && run.last && durations.has(runId)) {
+      if (!run.elapsed) {
+        run.elapsed = document.createElement('div')
+        run.elapsed.className = 'elapsed'
+      }
+      if (run.last.previousElementSibling !== run.elapsed) run.last.before(run.elapsed)
+      const label = t('Terminé en {time}').replace('{time}', duration(durations.get(runId)))
+      if (run.elapsed.textContent !== label) run.elapsed.textContent = label
+    } else run.elapsed?.remove()
+    run.list.hidden = !run.steps.size
+    if (run.caption.textContent !== count) run.caption.textContent = count
+    if (live && run.changed) followSteps()
+    run.changed = false
+  }
+}
+
+const picker = $('#picker')
+const historyPanel = $('#history')
+
+function closeHistory() {
+  historyPanel.hidden = true
+  historyPanel.replaceChildren()
+  $('#title').setAttribute('aria-expanded', 'false')
+}
+
+function setHistoryActivity(row, busy) {
+  const select = row.querySelector('.thread')
+  const remove = row.querySelector('.delete-thread')
+  const title = select.querySelector('span').textContent
+  select.title = busy ? title + ' · ' + t('Conversation en cours') : title
+  select.setAttribute('aria-label', [select.title, select.querySelector('time').textContent].filter(Boolean).join(' · '))
+  remove.disabled = busy
+  if (busy) row.classList.remove('confirming')
+  remove.title = t(busy ? 'Conversation en cours' : 'Supprimer définitivement')
+  remove.setAttribute('aria-label', remove.title + ' · ' + title)
+}
+
+function toggleHistory(threads, fromClock) {
+  if (!historyPanel.hidden) return closeHistory()
+  closeMenu()
+  const title = document.createElement('strong')
+  title.textContent = t(threads.length ? 'Conversations du projet' : 'Ce projet n’a encore aucune conversation.')
+  historyPanel.append(title)
+  for (const thread of threads) {
+    const row = $('#thread-template').content.firstElementChild.cloneNode(true)
+    const select = row.querySelector('.thread')
+    row.dataset.thread = thread.id
+    select.querySelector('span').textContent = thread.title
+    select.setAttribute('aria-current', String(thread.selected))
+    if (thread.updatedAt) select.querySelector('time').textContent = new Date(thread.updatedAt)
+      .toLocaleDateString(document.documentElement.lang, { day: 'numeric', month: 'short' })
+    setHistoryActivity(row, thread.busy)
+    select.onclick = () => { closeHistory(); post('selectThread', thread.id) }
+    const remove = row.querySelector('.delete-thread')
+    const confirm = row.querySelector('.confirm-delete')
+    const cancel = row.querySelector('.cancel-delete')
+    confirm.title = t('Supprimer définitivement cette conversation dans DeepAI ?')
+    cancel.title = t('Annuler la suppression')
+    for (const button of [confirm, cancel]) button.setAttribute('aria-label', button.title + ' · ' + thread.title)
+    remove.onclick = () => {
+      historyPanel.querySelector('.confirming')?.classList.remove('confirming')
+      row.classList.add('confirming')
+      cancel.focus()
+    }
+    cancel.onclick = () => {
+      row.classList.remove('confirming')
+      remove.focus()
+    }
+    confirm.onclick = () => {
+      if (remove.disabled || !row.classList.contains('confirming')) return
+      closeHistory()
+      post('confirmDelete', thread.id)
+    }
+    historyPanel.append(row)
+  }
+  historyPanel.classList.toggle('from-clock', Boolean(fromClock))
+  historyPanel.hidden = false
+  $('#title').setAttribute('aria-expanded', 'true')
+  const focus = historyPanel.querySelector('[aria-current=true]') || historyPanel.querySelector('.thread') || historyPanel
+  focus.focus()
+}
+const choices = $('#choices')
+let menu, lastPrompt, request = 0, searchTimer
+
+function closeMenu() {
+  clearTimeout(searchTimer)
+  menu?.button?.setAttribute('aria-expanded', 'false')
+  input.removeAttribute('aria-activedescendant')
+  picker.hidden = true
+  menu = undefined
+  request++
+}
+
+function highlight(index) {
+  const items = choices.children
+  if (!items.length) return
+  items[menu.index]?.classList.remove('active')
+  menu.index = (index + items.length) % items.length
+  const item = items[menu.index]
+  item.classList.add('active')
+  if (!menu.button) input.setAttribute('aria-activedescendant', item.id)
+  item.scrollIntoView({ block: 'nearest' })
+}
+
+function renderMenu(title, items, empty = t('Aucun résultat')) {
+  picker.hidden = false
+  picker.classList.remove('thinking')
+  picker.removeAttribute('role')
+  picker.removeAttribute('aria-label')
+  picker.classList.toggle('compact', Boolean(menu.button))
+  picker.classList.toggle('permissions', menu.button === $('#mode'))
+  picker.classList.toggle('right', menu.button === $('#model') || menu.button === $('#thinking'))
+  $('#caption').hidden = false
+  choices.setAttribute('role', 'listbox')
+  choices.setAttribute('aria-labelledby', 'caption')
+  choices.removeAttribute('aria-label')
+  $('#caption').textContent = items.length ? title : empty
+  choices.replaceChildren()
+  items.forEach(({ label, detail, note, checked, run, mode }, i) => {
+    const button = document.createElement('button')
+    button.id = 'choice-' + i
+    if (mode) button.dataset.mode = mode
+    button.tabIndex = -1
+    button.setAttribute('role', 'option')
+    if (checked !== undefined) button.setAttribute('aria-selected', String(checked))
+    const text = document.createElement('span')
+    const name = document.createElement('strong')
+    name.textContent = label
+    text.append(name)
+    if (detail) {
+      const sub = document.createElement('span')
+      sub.className = 'detail'
+      sub.textContent = detail
+      text.append(sub)
+    }
+    button.append(text)
+    if (note) {
+      const info = document.createElement('small')
+      info.textContent = note
+      button.append(info)
+    }
+    button.title = [label, detail, note].filter(Boolean).join(' · ')
+    button.onpointermove = () => { if (menu.index !== i) highlight(i) }
+    button.onmousedown = e => e.preventDefault()
+    button.onclick = () => {
+      const range = menu.range
+      closeMenu()
+      input.focus()
+      run(range)
+    }
+    choices.append(button)
+  })
+  choices.scrollTop = 0
+  highlight(Math.max(0, items.findIndex(item => item.checked)))
+}
+
+function insert(text, range, suggest = false, mention) {
+  input.focus()
+  const selection = getSelection()
+  if (!range) {
+    if (!input.contains(selection.anchorNode)) selection.collapse(input, input.childNodes.length)
+    range = selection.getRangeAt(0)
+    const before = range.startContainer.textContent.slice(0, range.startOffset)
+    if (text && /\S$/.test(before)) text = ' ' + text
+  }
+  if (!input.contains(range.commonAncestorContainer)) return
+  range.deleteContents()
+  const fragment = document.createDocumentFragment()
+  const tail = document.createTextNode(text)
+  if (mention) fragment.append(mentionToken(mention))
+  fragment.append(tail)
+  range.insertNode(fragment)
+  selection.collapse(tail, text.length)
+  input.normalize()
+  if (suggest) complete()
+  update()
+}
+
+function modelMenu() {
+  const providers = new Set(state.models.map(m => m.description))
+  renderMenu(t('Choisir un modèle'), state.models.map(({ label, description, instanceId, model }) => ({
+    label, note: providers.size > 1 ? description : undefined,
+    checked: state.selected?.instanceId === instanceId && state.selected.model === model,
+    run: () => post('model', { instanceId, model })
+  })), t('Aucun modèle connecté'))
+}
+
+function thinkingMenu() {
+  const levels = state.levels || []
+  const index = Math.max(0, levels.findIndex(({ id }) => id === state.effortId))
+  picker.hidden = false
+  picker.classList.add('compact', 'right', 'thinking')
+  picker.classList.remove('permissions')
+  picker.setAttribute('role', 'dialog')
+  picker.setAttribute('aria-label', t('Niveau de réflexion'))
+  $('#caption').hidden = true
+  choices.replaceChildren()
+  choices.setAttribute('role', 'group')
+  choices.setAttribute('aria-label', t('Niveau de réflexion'))
+  choices.removeAttribute('aria-labelledby')
+
+  const panel = document.createElement('div')
+  panel.className = 'thinking-panel'
+  const heading = document.createElement('div')
+  heading.className = 'thinking-heading'
+  const level = document.createElement('strong')
+  level.textContent = effortLabel(levels[index]?.label) || t('Par défaut')
+  const model = document.createElement('button')
+  model.className = 'thinking-model'
+  model.textContent = (state.model || t('Modèle')) + ' ›'
+  model.setAttribute('aria-label', t('Choisir un modèle') + ' · ' + (state.model || t('Modèle')))
+  model.onclick = () => { closeMenu(); $('#model').click() }
+  heading.append(level, model)
+
+  const track = document.createElement('div')
+  track.className = 'thinking-track'
+  levels.forEach(({ id, label }, i) => {
+    const button = document.createElement('button')
+    button.textContent = effortLabel(label)
+    button.setAttribute('aria-pressed', String(i === index))
+    if (i <= index) {
+      button.className = 'filled'
+      button.style.setProperty('--fill-width', (index + 1) * 100 + '%')
+      button.style.setProperty('--fill-position', (index ? i / index * 100 : 0) + '%')
+    }
+    button.onclick = () => {
+      closeMenu()
+      $('#thinking').focus()
+      if (id !== state.effortId) post('model', { ...state.selected, effort: id })
+    }
+    button.onkeydown = event => {
+      const next = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: levels.length - 1 }[event.key]
+      if (next === undefined) return
+      event.preventDefault()
+      track.children[next]?.focus()
+    }
+    track.append(button)
+  })
+  panel.append(heading, track)
+  choices.append(panel)
+}
+
+function modeMenu() {
+  renderMenu(t('Autorisations du prochain message'), state.modes.map(id => ({
+    mode: id, label: t(modes[id][1]), detail: t(modes[id][2]), checked: state.mode === id, run: () => post('mode', id)
+  })))
+}
+
+function toolsMenu() {
+  renderMenu(t('Ajouter au message'), [
+    { label: t('Mentionner un fichier ou dossier'), note: '@', run: () => insert('@', null, true) },
+    { label: t('Joindre la sélection'), run: () => post('attach') },
+    { label: t('Skills et commandes'), note: '/', run: () => insert('/', null, true) },
+    { label: t('Outils MCP'), note: '/mcp', run: () => insert('/mcp', null, true) },
+    { label: queueToggleLabel(), run: toggleQueueing }
+  ])
+}
+
+function commandsMenu({ skills, commands, tools }, hint, editor = []) {
+  const { query, trigger } = menu
+  const entry = (label, note, text, detail) => ({ label, note, detail, run: range => insert(text + ' ', range) })
+  if (trigger === '/' && query === 'mcp') {
+    const items = tools.map(name => entry(name, t('Vu dans ce fil'), t('Utilise l’outil MCP ') + name + t(' pour')))
+    if (commands.some(c => c.name === 'mcp')) items.unshift(entry('/mcp', t('Fournisseur'), '/mcp'))
+    items.push(entry(t('Lister les outils MCP'), t('Préparer'), t('Liste les serveurs MCP et leurs outils disponibles dans ce projet, sans exécuter ces outils.')))
+    for (const id of editor) {
+      const label = id === 'mcpList' ? t('Gérer les serveurs') : t('Parcourir les ressources')
+      items.push({ label, note: t('Éditeur'), run: range => { insert('', range); post(id) } })
+    }
+    return renderMenu('MCP · ' + (tools.length ? t('Outils vus dans ce fil') : t('Demander au fournisseur')), items)
+  }
+  const items = []
+  const skillEntry = skill => ({
+    label: skill.displayName || skill.name, key: skill.name, detail: skill.detail,
+    note: skill.local ? t('Skill local') : 'Skill',
+    run: range => insert(' ', range, false, { ...skill, trigger })
+  })
+  if (trigger === '/') {
+    if (query !== 'skills') {
+      const action = (label, note, button) => items.push({ label, note, run: range => { insert('', range); $(button).click() } })
+      items.push({ label: '/skills', note: t('Voir les Skills'), run: range => insert('/skills', range, true) })
+      items.push({ label: '/mcp', note: t('Outils MCP'), run: range => insert('/mcp', range, true) })
+      items.push({ label: '/new', note: t('Nouveau fil sans historique'), run: range => { insert('', range); post('new') } })
+      if (!$('#model').disabled) action('/model', t('Modèle'), '#model')
+      if (!$('#mode').disabled) action('/permissions', t('Autorisations'), '#mode')
+      if (state.levels?.length && !$('#thinking').disabled) action('/think', t('Réflexion'), '#thinking')
+    }
+    for (const cmd of commands) {
+      if (cmd.name !== 'mcp' && (query !== 'skills' || cmd.skill)) {
+        items.push(cmd.skill ? skillEntry(cmd) : entry('/' + cmd.name, t('Commande'), '/' + cmd.name, cmd.detail))
+      }
+    }
+  }
+  for (const skill of skills) items.push(skillEntry(skill))
+  const filter = query === 'skills' && trigger === '/' ? '' : query
+  const matches = items.filter(i => i.label.toLowerCase().includes(filter) || i.key?.toLowerCase().includes(filter) || i.note.toLowerCase().includes(filter))
+  const rank = i => i.label.replace(/^[/\$]/, '').toLowerCase().startsWith(filter) || i.key?.toLowerCase().startsWith(filter) ? 0 : 1
+  if (filter) matches.sort((a, b) => rank(a) - rank(b))
+  renderMenu(trigger === '/' && query !== 'skills' ? t('Skills et commandes') : 'Skills', matches, hint || t('Aucun résultat'))
+}
+
+function complete() {
+  closeMenu()
+  const selection = getSelection()
+  const node = selection.anchorNode
+  if (connection !== 'online' || !selection.isCollapsed || node?.nodeType !== Node.TEXT_NODE || !input.contains(node)) return
+  const end = selection.anchorOffset
+  const match = node.data.slice(0, end).match(/(?:^|\s)([@/$])([^\s"]*)$/)
+  if (!match) return
+  const [, trigger, word] = match
+  const range = selection.getRangeAt(0).cloneRange()
+  range.setStart(node, end - word.length - 1)
+  menu = { trigger, query: word.toLowerCase(), range }
+  renderMenu('', [], t('Recherche…'))
+  searchTimer = setTimeout(() => vscode.postMessage({ type: trigger === '@' ? 'files' : 'commands', text: menu.query, request }), 60)
+}
+
+function suggestions(data) {
+  if (!menu || request !== data.request) return
+  if (data.catalog) commandsMenu(data.catalog, t(data.hint), data.editor)
+  if (data.files) renderMenu(t('Fichiers et dossiers du projet'), data.files.map(({ path, absolute, folder }) => ({
+    label: path.split('/').pop(), detail: path.includes('/') ? path : undefined, note: folder ? t('Dossier') : undefined,
+    run: range => insert(' ', range, false, { path, absolute, folder })
+  })), t(data.hint) || t('Aucun fichier trouvé'))
+}
+
+for (const [id, render] of [['model', modelMenu], ['thinking', thinkingMenu], ['mode', modeMenu], ['more', toolsMenu]]) {
+  const button = $('#' + id)
+  button.onclick = () => {
+    const opened = menu?.button === button
+    closeMenu()
+    if (opened) return
+    menu = { button }
+    button.setAttribute('aria-expanded', 'true')
+    render()
+    const target = id === 'thinking' ? $('.thinking-track [aria-pressed=true]') : choices.children[menu.index]
+    target?.focus()
+  }
+}
+document.addEventListener('pointerdown', e => {
+  if (!historyPanel.hidden && !historyPanel.contains(e.target) && e.target !== $('#title')) closeHistory()
+  if (!picker.contains(e.target) && !menu?.button?.contains(e.target)) closeMenu()
+})
+picker.addEventListener('focusout', event => {
+  if (menu?.button === $('#thinking') && !picker.contains(event.relatedTarget)) closeMenu()
+})
+document.addEventListener('keydown', event => {
+  if (!historyPanel.hidden && event.key === 'Escape') {
+    const cancel = historyPanel.querySelector('.confirming .cancel-delete')
+    if (cancel) return cancel.click()
+    closeHistory()
+    return ($('#title').hidden ? input : $('#title')).focus()
+  }
+  if (!menu || event.isComposing) return
+  const { key } = event
+  if (picker.classList.contains('thinking') && picker.contains(event.target)) {
+    if (key === 'Escape') {
+      const button = menu.button
+      closeMenu()
+      button?.focus()
+      event.preventDefault()
+    }
+    return
+  }
+  if (key === 'Escape' || (key === 'Tab' && (menu.button || event.shiftKey))) {
+    const button = menu.button
+    closeMenu()
+    button?.focus()
+    if (key === 'Escape') event.preventDefault()
+  } else if (key === 'ArrowDown' || key === 'ArrowUp') {
+    event.preventDefault()
+    highlight((menu.index || 0) + (key === 'ArrowDown' ? 1 : -1))
+    if (menu.button) choices.children[menu.index]?.focus()
+  } else if ((key === 'Enter' && !event.shiftKey) || key === 'Tab') {
+    event.preventDefault()
+    const item = choices.children[menu.index]
+    if (item) item.click()
+    else closeMenu()
+  } else if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) closeMenu()
+}, true)
+
+function clearImage() {
+  reader?.abort()
+  reader = undefined
+  preview.removeAttribute('src')
+}
+
+input.addEventListener('paste', event => {
+  const files = event.clipboardData?.files
+  if (!files?.length) return
+  event.preventDefault()
+  if (state.sending || reader) return
+  const file = files[0]
+  account = false
+  if (preview.hasAttribute('src')) {
+    issue = 'Retirez l’image avant d’en coller une autre.'
+    return update()
+  }
+  if (files.length !== 1 || !/^image\/(png|jpeg|webp|gif)$/.test(file.type) || !file.size || file.size > 10485760) {
+    issue = 'Image invalide. Formats acceptés : PNG, JPEG, WebP ou GIF, 10 Mo maximum.'
+    return update()
+  }
+  issue = ''
+  reader = new FileReader()
+  reader.onload = () => {
+    preview.src = reader.result
+    reader = undefined
+    update()
+  }
+  reader.onerror = preview.onerror = () => {
+    clearImage()
+    issue = 'Impossible de joindre l’image.'
+    update()
+  }
+  reader.readAsDataURL(file)
+  update()
+})
+
+window.addEventListener('message', ({ data }) => {
+  if (data.blockDone) {
+    const row = rows.get(data.id)
+    const button = data.blockDone === 'copyReply' ? row?.querySelector('.copyReply') :
+      row?.querySelectorAll('.code-bar .' + data.blockDone)[data.index]
+    if (!button) return
+    const title = button.getAttribute('aria-label')
+    button.title = t(data.blockDone === 'insertBlock' ? 'Inséré' : 'Copié')
+    button.setAttribute('aria-label', button.title)
+    button.classList.add('done')
+    button.disabled = true
+    setTimeout(() => {
+      button.title = title
+      button.setAttribute('aria-label', title)
+      button.classList.remove('done')
+      button.disabled = false
+    }, 1500)
+    return
+  }
+  if (data.preview) return showThumbnail(data.preview)
+  if (data.readResult) {
+    const { id, runId, output } = data.readResult
+    const row = runs.get(runId)?.steps.get(id)
+    if (row?.step.deferredRead && output != null) showRead(row.querySelector('pre'), row.step.readPath, output)
+    return
+  }
+  if (data.locale) return localize(data)
+  if (data.paths) return showPaths(data)
+  if (data.history) return toggleHistory(data.history, data.fromClock)
+  if (data.historyActivity) {
+    const { id, busy } = data.historyActivity
+    const row = historyPanel.querySelector('[data-thread="' + CSS.escape(id) + '"]')
+    if (row) setHistoryActivity(row, busy)
+    return
+  }
+  if (data.queueDraft) {
+    closeMenu()
+    issue = ''
+    const { text, mentions, image } = data.queueDraft
+    if (input.textContent && text) input.append('\n\n')
+    const refs = new Map(mentions.map(({ id, ...ref }) => [id, ref]))
+    let start = 0
+    for (const match of text.matchAll(/\[ref\]\(t3-context:\/\/v1\/(?:mention|skill)\/([\w-]+)\)/g)) {
+      const ref = refs.get(match[1])
+      if (!ref) continue
+      input.append(text.slice(start, match.index), mentionToken(ref))
+      start = match.index + match[0].length
+    }
+    input.append(text.slice(start))
+    if (image) preview.src = image
+    input.focus()
+    getSelection().collapse(input, input.childNodes.length)
+    input.scrollTop = input.scrollHeight
+    return update()
+  }
+  if (data.reset || data.connection || data.sent) closeHistory()
+  if (data.request !== undefined) return suggestions(data)
+  if (data.clearAttachment || data.sent || (data.state && state.project && state.project !== data.state.project)) clearImage()
+  if (data.clearAttachment) attachment = undefined
+  if (data.reset || data.sent || data.connection || data.attachment) closeMenu()
+  const follow = main.scrollHeight - main.clientHeight - main.scrollTop < 56
+  if (data.connection) {
+    connection = document.body.dataset.status = data.connection
+    issue = ''
+    if (connection !== 'online') state = {}
+  }
+  if (data.state) {
+    if (!state.ready && data.state.ready && document.activeElement === document.body) input.focus()
+    if (state.project && state.project !== data.state.project) attachment = undefined
+    state = data.state
+  }
+  if (data.state || data.connection) renderQueue()
+  if (data.reset) {
+    pathRequests.clear()
+    thumbnails.disconnect()
+    viewer.close()
+    lastPrompt = undefined
+    rows.clear()
+    runs.clear()
+    durations.clear()
+    recaps.clear()
+    steps.replaceChildren()
+    toggle.setAttribute('aria-expanded', 'false')
+    $('#messages').replaceChildren()
+    $('#earlier').hidden = !data.earlier
+    issue = ''
+  }
+  if (data.error) {
+    issue = data.error
+    account = data.account
+  }
+  if (data.attachment) {
+    attachment = data.attachment
+    if (explanation && !input.textContent) input.textContent = t('Explique cette sélection et son rôle dans le projet.')
+    explanation = false
+    input.focus()
+  }
+  if (data.resumed) issue = ''
+  if (data.sent) {
+    issue = ''
+    input.replaceChildren()
+    attachment = undefined
+    input.focus()
+  }
+  data.messages?.forEach(message => messageRow(message, !data.reset))
+  for (const [id, ms] of data.durations || []) durations.set(id, ms)
+  if (data.messages || data.state || data.connection) {
+    const locked = connection !== 'online' || !state.ready || state.sending || state.running || state.pending || state.queue?.length
+    for (const button of main.querySelectorAll('.revert')) button.disabled = Boolean(locked)
+  }
+  data.activities?.forEach(step => activityRow(step, !data.reset))
+  data.summaries?.forEach(changeCard)
+  if (data.undone) {
+    const undo = recaps.get(data.undone)?.querySelector('.undo')
+    if (undo) {
+      undo.dataset.available = 'false'
+      undo.textContent = t('Annulé')
+    }
+  }
+  placeChanges()
+  updateClock(data)
+  if (data.activities || data.messages || data.state || data.connection) refreshActivity()
+  update()
+  if (data.reset || data.sent || ((data.messages || data.state || data.activities || data.summaries) && follow)) main.scrollTop = main.scrollHeight
+})
+
+function send(type) {
+  if (!canSend[type]) return
+  closeMenu()
+  issue = ''
+  canSend = {}
+  $('#send').disabled = true
+  const text = [draftText(), attachment?.text].filter(Boolean).join('\n\n')
+  vscode.postMessage({ type, target: state.runId, text, image: preview.getAttribute('src') || undefined })
+}
+$('#project').onclick = () => post('project')
+$('#title').onclick = () => post('history')
+$('#file').onclick = () => { attachment = undefined; update(); input.focus() }
+$('#image').onclick = () => { clearImage(); issue = ''; update(); input.focus() }
+$('#explain').onclick = () => { explanation = true; post('attach') }
+$('#explore').onclick = () => {
+  if (!input.textContent) input.textContent = t('Présente la structure de ce projet et les principaux points d’entrée.')
+  input.focus()
+  update()
+}
+$('#send').onclick = () => send('send')
+$('#stop').onclick = event => vscode.postMessage({ type: 'pause', target: state.pauseTarget, resume: event.currentTarget.dataset.resume === 'true' })
+input.onbeforeinput = event => {
+  if (state.sending) event.preventDefault()
+}
+input.oninput = event => {
+  if (event.inputType?.startsWith('delete') && input.textContent === '\n') input.replaceChildren()
+  update()
+  complete()
+}
+input.onkeydown = event => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && !event.defaultPrevented) {
+    event.preventDefault()
+    send(state.running ? (!queueing || event.ctrlKey || event.metaKey ? 'steer' : 'queue') : 'send')
+  }
+}
+update()
+post('ready')

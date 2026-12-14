@@ -1,0 +1,13 @@
+{
+  "description": "DeepAI Code chat with automatic local connection, history, models, reasoning, file mentions, skills and MCP tools.",
+  "new": "New conversation",
+  "history": "Project history",
+  "attach": "Attach selection to chat",
+  "connect": "Reconnect to the local server",
+  "pair": "Pair the official web client",
+  "chatOpen": "Open chat",
+  "manual": "Web client on a different port",
+  "copy": "Copy selection for chat",
+  "browser": "Open in browser",
+  "close": "Disconnect panel"
+}

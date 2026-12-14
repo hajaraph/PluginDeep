@@ -1,0 +1,13 @@
+{
+  "description": "Chat DeepAI Code avec connexion locale automatique, historique, modèles, réflexion, mentions de fichiers, Skills et outils MCP.",
+  "new": "Nouvelle conversation",
+  "history": "Historique du projet",
+  "attach": "Joindre la sélection au chat",
+  "connect": "Se reconnecter au serveur local",
+  "pair": "Jumeler le client web officiel",
+  "chatOpen": "Ouvrir le chat",
+  "manual": "Client web sur un autre port",
+  "copy": "Copier la sélection pour le chat",
+  "browser": "Ouvrir dans le navigateur",
+  "close": "Déconnecter le panneau"
+}

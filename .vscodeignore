@@ -1,0 +1,15 @@
+.codegraph/**
+*.vsix
+*.test.js
+*.tmp.js
+image.png
+.vscodeignore
+node_modules/highlight.js/es/**
+node_modules/highlight.js/scss/**
+node_modules/highlight.js/styles/**
+node_modules/highlight.js/types/**
+node_modules/highlight.js/*.md
+node_modules/highlight.js/lib/*.d.ts
+node_modules/highlight.js/lib/languages/**
+# highlight.js/lib/common + PowerShell
+!node_modules/highlight.js/lib/languages/{bash,c,cpp,csharp,css,diff,go,graphql,ini,java,javascript,json,kotlin,less,lua,makefile,markdown,objectivec,perl,php,php-template,plaintext,powershell,python,python-repl,r,ruby,rust,scss,shell,sql,swift,typescript,vbnet,wasm,xml,yaml}.js
