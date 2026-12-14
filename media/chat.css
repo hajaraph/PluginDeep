@@ -275,7 +275,7 @@ article button.done::before { content:'✓'; font-size:1.3em }
 code,pre { font-family:var(--vscode-editor-font-family); font-size:.94em; background:var(--vscode-textCodeBlock-background); border-radius:4px }
 code { padding:1px 3px; color:var(--vscode-textPreformat-foreground) }
 pre { padding:10px; overflow:auto; white-space:pre; margin:8px 0; border:1px solid var(--border) }
-body > footer { padding:7px 10px 4px }
+body > footer { padding:7px 10px 15px }
 #composer,#picker {
   border:1px solid var(--glass-edge); border-radius:var(--panel-radius);
   background:linear-gradient(135deg,var(--glass-light),transparent 85%),color-mix(in srgb,var(--glass-base) 82%,transparent);

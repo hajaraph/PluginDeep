@@ -1,11 +1,11 @@
-# PluginDeep 0.7.38
+# PluginDeep 0.7.39
 
 Chat indépendant pour DeepAI Code dans la barre latérale de VS Code et VSCodium sous Windows. Le panneau communique avec le serveur local de Desktop. Aucun onglet web ne s’ouvre au démarrage.
 
 ## Installation et démarrage
 
 1. Installez DeepAI Code Desktop et configurez votre compte ou votre fournisseur de modèles. Le CLI fourni avec Desktop suffit. Sa présence dans le PATH est facultative.
-2. Dans **Extensions → … → Installer à partir d’un VSIX…**, choisissez `plugin-deep-0.7.38.vsix`. Si vous utilisiez la version 0.4, fermez toutes les fenêtres de l’éditeur et rouvrez-le pour que le serveur démarre avec le moteur Pi inclus dans Desktop.
+2. Dans **Extensions → … → Installer à partir d’un VSIX…**, choisissez `plugin-deep-0.7.39.vsix`. Si vous utilisiez la version 0.4, fermez toutes les fenêtres de l’éditeur et rouvrez-le pour que le serveur démarre avec le moteur Pi inclus dans Desktop.
 3. Ouvrez un dossier de confiance dans une fenêtre Windows locale et cliquez sur **PluginDeep** dans la barre d’activité.
 
 Le panneau détecte le serveur ou le démarre sans fenêtre, avec le profil `~/.deepai-code` ou `T3CODE_HOME`. Il retrouve le projet correspondant au dossier de travail et reprend le fil mémorisé ou la conversation active la plus récente. Si le dossier est nouveau, le premier envoi crée le projet et la conversation. L’ouverture seule n’envoie ni message ni extrait de code.
