@@ -1,0 +1,420 @@
+* { box-sizing:border-box }
+[hidden] { display:none !important }
+:root {
+  --panel-radius:20px;
+  --control-radius:11px;
+  --subtle:var(--vscode-descriptionForeground);
+  --border:var(--vscode-widget-border, color-mix(in srgb,currentColor 16%,transparent));
+  --accent:var(--vscode-textLink-foreground);
+  --hover:var(--vscode-toolbar-hoverBackground);
+  --glass-base:var(--vscode-sideBar-background,var(--vscode-editor-background));
+  --glass-edge:color-mix(in srgb,var(--vscode-foreground) 17%,transparent);
+  --glass-light:color-mix(in srgb,var(--vscode-foreground) 6%,transparent);
+  --ease-out:cubic-bezier(.23,1,.32,1);
+  --ease-in-out:cubic-bezier(.77,0,.175,1);
+}
+body {
+  height:100vh; display:flex; flex-direction:column; margin:0; padding:0;
+  color:var(--vscode-foreground); font:var(--vscode-font-size)/1.55 var(--vscode-font-family)
+}
+button,#prompt { font:inherit; color:inherit; border:0; background:none }
+button { display:inline-flex; align-items:center; justify-content:center; gap:7px; min-width:0; border-radius:var(--control-radius); padding:5px 7px; cursor:pointer }
+button:hover:not(:disabled) { background:var(--hover) }
+button:disabled { cursor:default; opacity:.5 }
+button:focus-visible,main:focus-visible { outline:1px solid var(--vscode-focusBorder); outline-offset:-1px }
+svg { width:16px; height:16px; stroke:currentColor; fill:none; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; flex:none }
+.down { width:12px; height:12px; color:var(--subtle) }
+button span, #title { text-overflow:ellipsis; overflow:hidden; white-space:nowrap }
+header, .tools, #mode { display:flex; align-items:center }
+header { justify-content:space-between; gap:6px; padding:7px 14px 7px 7px; border-bottom:1px solid var(--vscode-sideBarSectionHeader-border, var(--border)) }
+#project { font-weight:500 }
+#project svg:first-child { color:var(--subtle) }
+#connection { color:var(--subtle); white-space:nowrap; font-size:.88em }
+#connection::before { content:""; display:inline-block; width:6px; height:6px; margin:0 6px 2px 0; border-radius:50%; background:var(--vscode-editorWarning-foreground) }
+body[data-status=online] #connection::before { background:var(--vscode-testing-iconPassed,#60be8f) }
+body[data-status=offline] #connection::before { background:var(--vscode-errorForeground) }
+#title { display:block; text-align:left; margin:6px 7px 0; font-weight:600 }
+#title::after { content:'⌄'; margin-left:7px; color:var(--subtle) }
+#history {
+  position:absolute; right:8px; top:44px; z-index:10; width:min(360px,100% - 16px); padding:6px;
+  background:var(--vscode-menu-background,var(--glass-base)); border:1px solid var(--glass-edge); border-radius:var(--panel-radius);
+  box-shadow:0 8px 30px #0004; max-height:65vh; overflow:auto; scrollbar-width:thin
+}
+#title:not([hidden]) + #history:not(.from-clock) { top:calc(57px + 1.55em) }
+#history.from-clock { top:4px }
+#history strong { display:block; padding:5px 8px; color:var(--subtle); font-size:.92em }
+#history div { display:flex; align-items:center; border-radius:var(--control-radius) }
+#history div + div { margin-top:4px }
+#history div:has(.thread:hover) { background:var(--hover) }
+#history .thread:hover { background:none }
+#history div:has([aria-current=true]) { background:var(--glass-light); color:var(--accent) }
+.thread { flex:1; justify-content:space-between; text-align:left; padding:8px }
+.thread time { color:var(--subtle); font-size:.88em; flex:none }
+.delete-thread { color:var(--subtle) }
+.delete-thread:disabled { opacity:1; width:30px; height:26px }
+.delete-thread:disabled svg { display:none }
+.delete-thread:disabled::before { width:13px; height:13px; --accent:var(--vscode-charts-blue,#47bbdc) }
+.delete-thread:hover:enabled { color:var(--vscode-errorForeground) }
+#history .confirming .delete-thread,#history div:not(.confirming) :is(.confirm-delete,.cancel-delete) { display:none }
+.confirm-delete { color:var(--vscode-errorForeground,#f48771) }
+.cancel-delete { color:var(--vscode-foreground) }
+main { min-height:0; flex:1; overflow-y:auto; overflow-x:hidden; padding:0 14px; overflow-wrap:anywhere }
+#welcome { display:flex; flex-direction:column; align-items:flex-start; justify-content:center; min-height:100%; padding:24px 4px 40px; margin:auto; max-width:330px }
+.mark { width:41px; height:41px; color:var(--accent); stroke-width:2.5 }
+.mark path+path { stroke:var(--vscode-foreground) }
+h1 { margin:13px 0 15px; font-size:1.46em; font-weight:550; letter-spacing:-.035em; line-height:1.25 }
+#welcome button { padding:7px 6px; margin-left:-6px; text-align:left; justify-content:flex-start; gap:10px }
+#welcome button svg { color:var(--subtle) }
+#messages { user-select:text }
+@media (forced-colors:none) {
+  :is(main,.progress ol,.activity-details pre) { scrollbar-color:auto; scrollbar-width:auto }
+  :is(main,.progress ol,.activity-details pre)::-webkit-scrollbar { width:6px; height:6px; background:transparent }
+  :is(main,.progress ol,.activity-details pre)::-webkit-scrollbar-track { background:transparent }
+  :is(main,.progress ol,.activity-details pre)::-webkit-scrollbar-button { display:none }
+  :is(main,.progress ol,.activity-details pre)::-webkit-scrollbar-thumb {
+    border-radius:6px; background:color-mix(in srgb,var(--vscode-foreground) 12%,transparent)
+  }
+  :is(main,.progress ol,.activity-details pre)::-webkit-scrollbar-thumb:hover {
+    background:color-mix(in srgb,var(--vscode-foreground) 30%,transparent)
+  }
+}
+article { margin:18px 0; white-space:pre-wrap }
+.thumbnail { display:block; margin-left:auto; max-width:100%; padding:0; overflow-wrap:anywhere; cursor:zoom-in }
+.thumbnail img { display:block; max-width:min(224px,65vw); max-height:164px; border-radius:14px }
+.thumbnail + .thumbnail,.thumbnail + .markdown:not(:empty) { margin-top:8px }
+#viewer { padding:0; border:0; background:transparent; color:white; max-width:96vw; max-height:96vh }
+#viewer::backdrop { background:#000b }
+#viewer img { display:block; max-width:96vw; max-height:96vh; cursor:zoom-out }
+#viewer button { position:absolute; right:5px; top:5px; background:#111c; border-radius:50%; width:28px; height:28px; font-size:18px }
+.markdown { min-width:0; white-space:normal; overflow-wrap:anywhere; line-height:1.6 }
+.markdown > :first-child { margin-top:0 }
+.markdown > :last-child { margin-bottom:0 }
+.markdown p { margin:.55em 0 }
+.markdown :is(h1,h2,h3,h4,h5,h6) { margin:1.15em 0 .45em; line-height:1.35; font-weight:600; text-wrap:pretty; scroll-margin-top:10px }
+.markdown h1 { font-size:1.38em }
+.markdown h2 { font-size:1.2em }
+.markdown h3 { font-size:1.08em }
+.markdown h4,.markdown h5,.markdown h6 { font-size:1em }
+.markdown h5,.markdown h6,.markdown s { color:var(--subtle) }
+.markdown ul,.markdown ol { margin:.45em 0; padding-left:1.5em }
+.markdown li+li { margin-top:.18em }
+.markdown li>p { margin:.25em 0 }
+.markdown li :is(ul,ol) { margin:.22em 0 }
+.markdown li::marker { color:var(--subtle) }
+.markdown li[data-task] { position:relative; list-style:none }
+.markdown li[data-task] > input { appearance:none; position:absolute; left:-1.45em; top:.3em; width:1em; height:1em; margin:0; font:inherit; border:1px solid var(--subtle); border-radius:3px }
+.markdown li[data-task] > input:checked { background:var(--vscode-checkbox-selectBackground,var(--vscode-button-background)); border-color:transparent }
+.markdown li[data-task] > input:checked::after { content:''; position:absolute; left:30%; top:7%; width:27%; height:55%; border:solid var(--vscode-button-foreground,#fff); border-width:0 1.5px 1.5px 0; transform:rotate(45deg) }
+.markdown blockquote { margin:.85em 0; padding-left:12px; border-left:3px solid var(--vscode-textBlockQuote-border,var(--border)); color:var(--subtle) }
+.markdown blockquote > :first-child { margin-top:0 }
+.markdown blockquote > :last-child { margin-bottom:0 }
+.markdown [data-alert] { --tone:var(--vscode-charts-blue,#55a9ed); border-color:var(--tone); color:inherit; padding-block:2px }
+.markdown [data-alert=tip] { --tone:var(--vscode-charts-green,#50b984) }
+.markdown [data-alert=important] { --tone:var(--vscode-charts-purple,#b490ef) }
+.markdown [data-alert=warning] { --tone:var(--vscode-editorWarning-foreground,#dd9f45) }
+.markdown [data-alert=caution] { --tone:var(--vscode-errorForeground,#ef7777) }
+.markdown [data-alert] > strong:first-child { display:block; font-weight:600; color:var(--tone) }
+.vscode-light .markdown [data-alert] > strong:first-child { color:color-mix(in srgb,var(--tone) 60%,#000) }
+.markdown [data-alert] > p { margin-top:.18em }
+.markdown .table-scroll { margin:.85em 0; overflow-x:auto; max-width:100%; border:1px solid var(--border); border-radius:8px }
+.markdown table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums }
+.markdown th,.markdown td { min-width:6.5em; padding:6px 10px; text-align:left; vertical-align:top; overflow-wrap:anywhere }
+.markdown th { font-weight:600; background:color-mix(in srgb,currentColor 7%,transparent) }
+.markdown td { border-top:1px solid var(--border) }
+.markdown [data-align=right] { text-align:right }
+.markdown [data-align=center] { text-align:center }
+.markdown :not(pre) > code { padding:1px 4px; background:var(--vscode-textCodeBlock-background,var(--glass-light)); box-decoration-break:clone }
+.code-block { margin:12px 0; overflow:hidden; border-radius:var(--panel-radius); border:1px solid color-mix(in srgb,currentColor 7%,transparent); background:color-mix(in srgb,var(--vscode-foreground) 6%,var(--vscode-editor-background)) }
+.code-bar { display:flex; align-items:center; gap:5px; padding:10px 10px 6px 16px; color:var(--vscode-foreground); font-size:.92em }
+.code-bar strong { margin:0 auto 0 4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:600 }
+.code-bar button { width:30px; height:28px; flex:none; padding:0; color:inherit; border-radius:8px }
+.agent .copyReply { color:var(--subtle); margin-left:auto; width:26px; height:24px; padding:0; flex:none }
+article button.done { opacity:1; color:var(--vscode-gitDecoration-addedResourceForeground,#50cc93) }
+article button.done svg { display:none }
+article button.done::before { content:'✓'; font-size:1.3em }
+.code-block pre { max-width:100%; margin:0; padding:4px 16px 12px; border:none; border-radius:0; background:none; font:1em/1.6 var(--vscode-editor-font-family,monospace) }
+.markdown :is(pre,.table-scroll) { scrollbar-width:thin; scrollbar-color:color-mix(in srgb,currentColor 18%,transparent) transparent }
+.markdown :is(pre,.table-scroll,a):focus-visible { outline:1px solid var(--vscode-focusBorder); outline-offset:-2px }
+.markdown pre code { padding:0; font:inherit; color:inherit; background:transparent }
+@media (forced-colors:none) {
+  .code-block { --keyword:#caa1ee; --literal:#94d4f4; --string:#e8b18f; --symbol:#dfd89b; --comment:#92ad85 }
+  .vscode-light .code-block,.vscode-high-contrast-light .code-block { --keyword:#7b288a; --literal:#075899; --string:#9c351e; --symbol:#795410; --comment:#427138 }
+  .code-block :is(.hljs-keyword,.hljs-selector-tag,.hljs-meta,.hljs-name) { color:var(--keyword) }
+  .code-block :is(.hljs-attr,.hljs-attribute,.hljs-number,.hljs-literal,.hljs-variable,.hljs-type) { color:var(--literal) }
+  .code-block :is(.hljs-string,.hljs-regexp,.hljs-selector-class,.hljs-template-variable) { color:var(--string) }
+  .code-block :is(.hljs-title,.hljs-built_in,.hljs-section) { color:var(--symbol) }
+  .code-block :is(.hljs-comment,.hljs-quote) { color:var(--comment) }
+  .code-block .hljs-addition { color:var(--vscode-gitDecoration-addedResourceForeground,#50cc93) }
+  .code-block .hljs-deletion { color:var(--vscode-gitDecoration-deletedResourceForeground,#fa785c) }
+}
+@media (forced-colors:active) {
+  .markdown li[data-task] > input { appearance:auto }
+}
+.markdown hr { border:0; border-top:1px solid var(--border); margin:1em 0 }
+.markdown a { color:var(--accent); text-decoration:underline; overflow-wrap:anywhere }
+.user .bubble { border-radius:var(--panel-radius); padding:9px 15px; background:var(--vscode-chat-requestBubbleBackground, var(--vscode-textBlockQuote-background)); max-width:94%; width:fit-content; margin-left:auto }
+.user footer { display:flex; align-items:center; justify-content:flex-end; gap:2px; margin:4px 4px 0 0; color:var(--subtle); font-size:.88em; user-select:none }
+.user footer time { margin-right:6px }
+.user footer button { width:24px; height:24px; padding:0; border-radius:7px }
+.user footer svg { width:14px; height:14px }
+.changes { margin:12px 0 18px; border:1px solid var(--border); border-radius:var(--panel-radius); overflow:hidden; font-size:.94em; container-type:inline-size }
+.changes-head,.changes-list button { display:flex; align-items:center; gap:8px; padding:9px 12px }
+.changes-head { border-bottom:1px solid var(--border); flex-wrap:wrap }
+.changes-head svg { color:var(--subtle); margin-right:3px }
+.changes-count { margin-right:auto }
+.changes-count strong { display:block; font-weight:600 }
+.changes .view { border:1px solid var(--border); border-radius:99px; padding:4px 10px }
+.changes .undo { gap:4px; padding-inline:3px }
+.changes .undo::after { content:'↶'; font-size:1.18em }
+.changes-list { padding:4px }
+.changes-list button { width:100%; justify-content:space-between; padding:7px 9px }
+.changes-list button span:first-child { direction:rtl; text-align:left; unicode-bidi:plaintext }
+.numbers { display:inline-flex; gap:4px; font-variant-numeric:tabular-nums; flex:none; font-size:.96em }
+.numbers ins,.numbers del { text-decoration:none }
+.numbers ins { color:var(--vscode-gitDecoration-addedResourceForeground,#50cc93) }
+.numbers del { color:var(--vscode-gitDecoration-deletedResourceForeground,#fa785c) }
+.more-files { padding:7px 12px 9px }
+.more-files::after { content:''; height:5px; width:5px; border:solid currentColor; border-width:0 1px 1px 0; transform:rotate(45deg) translateY(-2px) }
+.more-files[aria-expanded=true]::after { transform:rotate(225deg) }
+.changes:has(.more-files[aria-expanded=false]) .changes-list button:nth-child(n+4) { display:none }
+@container (max-width:335px) {
+  .changes-head { gap:4px 8px }
+  .changes-head svg { display:none }
+  .changes-count { width:100%; display:flex; align-items:center; justify-content:space-between }
+  .changes .undo { margin-left:auto }
+}
+.agent { font-weight:600; margin-bottom:5px; display:flex; min-height:24px; align-items:center; gap:7px }
+.agent::before { content:"›_"; font-family:var(--vscode-editor-font-family); color:var(--accent); letter-spacing:-2px; padding-right:2px }
+.system, #earlier { color:var(--subtle); font-size:.93em }
+.progress { color:var(--subtle); font-size:.93em; margin:12px 0 }
+.progress > .assistant { margin:9px 0 9px 7px; padding:1px 0 1px 13px; border-left:1px solid var(--border) }
+.progress > .assistant .agent { display:none }
+.history-note { font-size:.9em; color:var(--subtle); margin:-7px 0 12px }
+.history-note button { color:var(--accent); padding:2px 0; text-align:left }
+.progress summary { cursor:pointer; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; padding:3px 0 }
+.progress summary:focus-visible { outline:1px solid var(--vscode-focusBorder); outline-offset:-1px }
+.activity-list { list-style:none; margin:4px 0 0; padding:0; max-height:30vh; overflow:auto }
+.activity-list li { position:relative; padding:4px 4px 4px 23px; line-height:1.5 }
+.progress > summary svg { vertical-align:middle; margin:0 6px 2px 0 }
+.progress li > svg { position:absolute; top:calc(.75em - 4px); left:0 }
+.activity-list li::before { position:absolute; left:10px; top:calc(.75em + 5px); width:9px; height:9px; font:bold 11px/9px sans-serif; text-align:center; border-radius:50%; background:var(--glass-base); z-index:1 }
+.activity-list li:not(:last-child)::after { content:''; position:absolute; top:calc(.68em + 15px); left:8px; height:calc(100% - 18px); border-left:1px solid var(--border) }
+.progress li[data-status=failed] > svg { color:var(--vscode-errorForeground) }
+.progress.live li[data-status=running] > svg { color:var(--accent) }
+.progress li[data-status=failed]::before { content:'×'; color:var(--vscode-errorForeground) }
+.progress li:is([data-status=cancelled],[data-status=interrupted])::before { content:'–' }
+.progress.live li[data-status=running] { color:var(--vscode-foreground) }
+.progress .activity-label { display:block; white-space:pre-wrap; overflow-wrap:anywhere }
+.file-link { display:inline; padding:0; color:var(--accent); overflow-wrap:anywhere; text-align:inherit }
+.file-link:hover:not(:disabled) { background:none; text-decoration:underline }
+.progress .file-link { font-family:var(--vscode-editor-font-family); color:inherit }
+.progress li:has(.activity-details) .activity-label { padding-right:24px }
+.progress .activity-details summary { position:absolute; top:1px; right:0; display:grid; place-items:center; width:24px; height:24px; border-radius:5px }
+.activity-details summary::after { content:''; width:5px; height:5px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(-45deg) }
+.activity-details[open] summary::after { transform:rotate(45deg) }
+.progress .activity-details pre { max-height:25vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; margin:4px 0; padding:6px }
+.progress .activity-details .read-output { white-space:pre; background:none; border:0; padding:4px 0 }
+.delete-thread:disabled::before,
+#activity-toggle[aria-expanded=true] ~ #steps li[data-status=running]::before {
+  content:''; box-sizing:border-box; border:2px solid color-mix(in srgb,var(--accent) 25%,transparent);
+  border-top-color:var(--accent); border-right-color:var(--accent); border-radius:50%
+}
+.progress.live li[data-status=waiting]::before { content:'Ⅱ'; color:var(--vscode-editorWarning-foreground) }
+.pulse { display:inline-flex; vertical-align:middle; gap:3px; margin:0 8px 2px 0; color:var(--accent) }
+.pulse::before,.pulse i,.pulse::after { content:''; width:4px; height:4px; display:block; border-radius:50%; background:currentColor }
+.pending .pulse { display:none }
+@keyframes step-in { from { opacity:0; transform:translateY(8px) } }
+@keyframes step-label { from { opacity:0; transform:translateY(55%) } }
+@keyframes step-update { from { opacity:.65 } }
+@keyframes step-arrive { from { opacity:0; transform:translateY(100%) } }
+@keyframes step-leave { to { opacity:0; transform:translateY(-100%) } }
+@keyframes step-icon { from { opacity:.25; transform:scale(.72) rotate(-12deg) } }
+@keyframes spin { to { transform:rotate(1turn) } }
+@keyframes pulse { 0%,100% { opacity:.4; transform:translateY(0) } 50% { opacity:1; transform:translateY(-50%) } }
+@keyframes working-shimmer { from { background-position:100% 0 } to { background-position:0 0 } }
+@keyframes reveal { from { opacity:0 } }
+@media(prefers-reduced-motion:no-preference) {
+  body:not(.vscode-reduce-motion) .pulse::before,
+  body:not(.vscode-reduce-motion) .pulse i,
+  body:not(.vscode-reduce-motion) .pulse::after { animation:pulse 1s var(--ease-in-out) infinite }
+  body:not(.vscode-reduce-motion) .pulse i { animation-delay:70ms }
+  body:not(.vscode-reduce-motion) .pulse::after { animation-delay:140ms }
+  body:not(.vscode-reduce-motion) #activity > *,
+  body:not(.vscode-reduce-motion) #messages > .assistant.enter,
+  body:not(.vscode-reduce-motion) #messages > .assistant > .markdown > .enter { animation:step-in 180ms var(--ease-out) }
+  body:not(.vscode-reduce-motion) .reply-tail { animation:reveal 150ms var(--ease-out) }
+  body:not(.vscode-reduce-motion) #activity-toggle svg { transition:transform 180ms var(--ease-out) }
+  body:not(.vscode-reduce-motion) #activity-toggle[aria-expanded=true] ~ #steps { animation:reveal 150ms var(--ease-out) }
+  body:not(.vscode-reduce-motion) .delete-thread:disabled::before,
+  body:not(.vscode-reduce-motion,.pending) #activity-toggle[aria-expanded=true] ~ #steps li[data-status=running]::before { animation:spin 1s linear infinite }
+  body:not(.vscode-reduce-motion) #steps li,body:not(.vscode-reduce-motion) #steps li > svg { transition:color 180ms var(--ease-out) }
+  body:not(.vscode-reduce-motion) #steps li:last-child > svg.enter { animation:step-icon 210ms var(--ease-out) }
+  body:not(.vscode-reduce-motion) #steps li:last-child > .activity-label.enter { animation:step-label 190ms var(--ease-out) }
+  body:not(.vscode-reduce-motion) #activity-toggle[aria-expanded=false] ~ #steps li:last-child > .activity-label.enter { animation-name:step-update }
+  body:not(.vscode-reduce-motion) #activity-toggle[aria-expanded=false] ~ #steps li.arriving:last-child {
+    animation:step-arrive 250ms var(--ease-in-out)
+  }
+  body:not(.vscode-reduce-motion) #activity-toggle[aria-expanded=false] ~ #steps li:has(+ li.arriving:last-child) {
+    display:block; position:absolute; inset:0; pointer-events:none; animation:step-leave 250ms var(--ease-in-out) forwards
+  }
+  #steps li:has(+ li.arriving:last-child)::after { display:none }
+}
+@media(prefers-reduced-motion:no-preference) and (forced-colors:none) {
+  body:not(.vscode-reduce-motion,.pending,.vscode-high-contrast,.vscode-high-contrast-light) #activity:not([hidden]) :is(
+    #working, #tool-state [aria-current=true],
+    .tool-step[data-status=running] .activity-label > span,
+    #tool-state:has(:last-child[aria-current=true]) ~ #steps .tool-step:last-child:is([data-status=completed],[data-status=pending],[data-status=waiting]) .activity-label > span
+  ) {
+    --muted:color-mix(in srgb,currentColor 67%,transparent);
+    background:linear-gradient(105deg,var(--muted) 39%,currentColor 50%,var(--muted) 61%) 100% 0 / 240% 100%;
+    background-clip:text;
+    -webkit-text-fill-color:transparent;
+    animation:working-shimmer 1.85s linear infinite
+  }
+}
+code,pre { font-family:var(--vscode-editor-font-family); font-size:.94em; background:var(--vscode-textCodeBlock-background); border-radius:4px }
+code { padding:1px 3px; color:var(--vscode-textPreformat-foreground) }
+pre { padding:10px; overflow:auto; white-space:pre; margin:8px 0; border:1px solid var(--border) }
+body > footer { padding:7px 10px 8px }
+#composer,#picker {
+  border:1px solid var(--glass-edge); border-radius:var(--panel-radius);
+  background:linear-gradient(135deg,var(--glass-light),transparent 85%),color-mix(in srgb,var(--glass-base) 82%,transparent);
+  backdrop-filter:blur(18px) saturate(135%);
+  box-shadow:inset 0 1px 0 #ffffff09,0 4px 14px #0000000d
+}
+#activity,#outbox { margin:-8px -8px 8px; border-radius:22px 22px 0 0; border-bottom:1px solid var(--glass-light) }
+#activity:not([hidden]) + #outbox { border-radius:0 }
+#activity {
+  --accent:var(--vscode-charts-blue,#47bbdc);
+  padding:1px 14px 8px; background:linear-gradient(112deg,#ffffff08,#ffffff02)
+}
+#activity-toggle { width:100%; gap:8px; border-radius:7px; padding:8px 0 4px; color:inherit; background:transparent; cursor:default }
+#activity-toggle svg { cursor:pointer }
+#activity-toggle:disabled { opacity:1 }
+#activity-toggle:disabled svg { display:none }
+#activity-toggle[aria-expanded=true] svg { transform:rotate(180deg) }
+#activity-toggle .pulse { margin:0 2px 0 0 }
+#working { font-size:1.08em; font-weight:600; color:var(--vscode-foreground) }
+#step-count { margin-left:auto; font-variant-numeric:tabular-nums; flex:none }
+#step-count:empty { display:none }
+#phase { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding:4px 0 2px; line-height:1.5 }
+#activity-toggle[aria-expanded=true] ~ #phase { margin-top:4px; padding-top:6px; border-top:1px solid var(--glass-edge) }
+#tool-state { padding-bottom:3px }
+#tool-state [aria-current=true] { color:var(--vscode-foreground) }
+#activity-toggle[aria-expanded=false] ~ #tool-state { display:none }
+body:not(.pending) #activity-toggle[aria-expanded=false]:enabled ~ #phase { position:absolute; width:1px; height:1px; padding:0; clip-path:inset(50%) }
+#steps ol { max-height:min(30vh,250px); overscroll-behavior:contain; margin:0; user-select:text }
+#steps li { padding-left:25px }
+#phase,#steps .activity-label { font-size:1.035em }
+#activity-toggle[aria-expanded=false] ~ #steps li { padding-bottom:2px }
+#activity-toggle[aria-expanded=false] ~ #steps :is(li:not(:last-child),.activity-details) { display:none }
+#activity-toggle[aria-expanded=false] ~ #steps .activity-label { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding-right:0 }
+#activity-toggle[aria-expanded=false] ~ #steps ol { position:relative; overflow:clip }
+#notice { margin:0 4px 8px; color:var(--subtle); overflow-wrap:anywhere; max-height:19vh; overflow:auto; font-size:.93em }
+#action { color:var(--accent); padding:0 4px }
+#composer { padding:8px; border-radius:23px; color:var(--vscode-input-foreground); position:relative }
+#outbox {
+  overflow:clip; background:linear-gradient(90deg,#2198ef1c,#359cf50a 68%,transparent)
+}
+#queued-messages { max-height:max(39px,16vh); overflow:auto; scrollbar-width:thin; scrollbar-color:var(--glass-edge) transparent }
+.queue-row { display:flex; align-items:center; gap:4px; padding:6px 9px 6px 13px }
+.queue-row + .queue-row { border-top:1px solid var(--glass-light) }
+.queue-row > span { flex:1; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; margin:0 7px }
+.queue-row svg,#queue-menu svg { width:15px; height:15px; stroke-width:1.6 }
+#outbox button { flex:none; min-width:25px; min-height:26px; padding:3px 5px; gap:6px; border-radius:9px; font-size:.92em; color:var(--subtle) }
+.queue-row > svg,#outbox button[data-action=steer] { color:color-mix(in srgb,var(--accent) 68%,var(--vscode-foreground)) }
+#outbox button[aria-expanded=true] { background:var(--hover); color:inherit }
+#queue-menu {
+  position:fixed; inset:auto; margin:0; padding:4px; max-width:calc(100vw - 12px);
+  border:1px solid var(--border); border-radius:17px; color:inherit; font:inherit; font-size:.92em;
+  background:var(--vscode-menu-background,var(--glass-base)); box-shadow:0 6px 20px #0003
+}
+#queue-menu button { display:flex; width:100%; justify-content:flex-start; padding:4px 9px; gap:7px }
+#queue-menu svg { color:var(--subtle) }
+#composer:focus-within { border-color:color-mix(in srgb,var(--vscode-focusBorder) 65%,var(--glass-edge)) }
+#prompt { white-space:pre-wrap; overflow-wrap:anywhere; overflow-y:auto; line-height:1.5; outline:none; padding:5px 6px; min-height:4.5em; max-height:30vh; margin:0 0 5px }
+#prompt:empty::before { content:attr(aria-placeholder); color:var(--vscode-input-placeholderForeground); pointer-events:none; position:absolute }
+.mention { display:inline-flex; vertical-align:middle; align-items:center; gap:4px; max-width:100%; line-height:1.35; padding:0 2px; border-radius:3px; color:var(--vscode-textLink-foreground,#48b6e8); font-weight:500; white-space:nowrap }
+.mention::before { content:attr(data-ext); display:grid; place-items:center; flex:none; width:12px; height:12px; border-radius:2px; background:var(--vscode-textLink-foreground,#48b6e8); color:var(--vscode-editor-background,#191919); font:bold 7px/1 Arial,sans-serif }
+.mention span { overflow:hidden; text-overflow:ellipsis }
+button.mention:hover span { text-decoration:underline }
+#file { max-width:100%; background:var(--hover); font-family:var(--vscode-editor-font-family); font-size:.89em }
+#file svg { width:13px; height:13px }
+#image { background:var(--hover); padding:4px 8px 4px 4px; font-size:1.2em }
+#image img { width:64px; height:48px; object-fit:contain; border-radius:var(--control-radius) }
+.tools { display:flex; flex-wrap:wrap; align-items:center; gap:4px; color:var(--subtle) }
+.tool-start,.tool-end { display:flex; align-items:center; gap:2px; min-width:0 }
+.tool-end { margin-left:auto; max-width:100%; justify-content:flex-end; gap:5px }
+#more { flex:none; padding:6px }
+.model-group { display:flex; min-width:0; align-items:center; border-radius:18px; background:color-mix(in srgb,currentColor 12%,transparent); font-size:.91em }
+.model-group button { padding:4px 7px; gap:4px; border-radius:14px; white-space:nowrap }
+.model-group button:disabled,#mode:disabled { opacity:.85 }
+#model { color:var(--vscode-input-foreground); font-weight:500 }
+#model span { min-width:0; white-space:normal; overflow-wrap:anywhere; line-height:1.35 }
+#thinking { flex:none; justify-content:center; text-align:center; padding-left:9px; padding-right:9px }
+#picker.compact.thinking { width:min(256px,100%); max-height:none; padding:8px 10px }
+#picker.thinking #caption { display:none }
+#picker.thinking #choices { overflow:visible }
+.thinking-panel { display:flex; flex-direction:column; gap:8px; padding:2px }
+.thinking-heading { min-width:0; text-align:center }
+.thinking-heading strong { display:block; font-size:1.15em; font-weight:600; line-height:1.35 }
+#choices .thinking-model { width:auto; max-width:100%; padding:2px 5px; color:var(--subtle); font-size:.9em; line-height:1.35; text-align:center; overflow-wrap:anywhere }
+.thinking-model:hover { color:var(--vscode-foreground); background:var(--hover) }
+.thinking-track { display:flex; align-items:stretch }
+#choices .thinking-track button {
+  flex:1 1 0; flex-direction:column; justify-content:flex-start; gap:7px; padding:6px 2px 3px;
+  text-align:center; font-size:.91em; line-height:1.25; overflow-wrap:anywhere; color:var(--subtle)
+}
+.thinking-track button::before {
+  content:""; width:100%; height:10px; border-radius:8px;
+  background:color-mix(in srgb,currentColor 36%,transparent)
+}
+.thinking-track .filled::before {
+  background:linear-gradient(100deg,#08b6fa,#4877ff 50%,#9346ff) var(--fill-position) center / var(--fill-width) 100%
+}
+#choices .thinking-track button[aria-pressed=true] { color:inherit; font-weight:600 }
+@media (forced-colors:active) {
+  .thinking-track .filled::before { background:Highlight; forced-color-adjust:none }
+  .thinking-track button[aria-pressed=true] { text-decoration:underline }
+}
+#picker {
+  position:absolute; z-index:1; bottom:calc(100% + 6px); left:0; width:100%; max-height:54vh;
+  display:flex; flex-direction:column; padding:4px;
+  background-color:color-mix(in srgb,var(--vscode-menu-background,var(--vscode-editorWidget-background)) 95%,transparent); color:var(--vscode-menu-foreground,var(--vscode-foreground));
+  box-shadow:0 5px 18px var(--vscode-widget-shadow, #0003); font-size:.94em
+}
+#picker.compact { bottom:41px; width:min(275px,100%); max-height:min(410px,68vh) }
+#picker.right { left:auto; right:0 }
+#caption { padding:4px 8px; font-size:.94em; color:var(--subtle); overflow-wrap:anywhere }
+#choices { overflow:auto; overscroll-behavior:contain; scrollbar-width:thin }
+#choices button { width:100%; padding:4px 8px; text-align:left; justify-content:flex-start }
+#choices button.active { background:var(--vscode-list-hoverBackground,var(--hover)); color:var(--vscode-list-hoverForeground,inherit) }
+#choices button[aria-selected=true]::after { content:'✓'; color:var(--subtle); margin-left:auto }
+#choices small { flex:none; margin-left:auto; color:var(--subtle); white-space:nowrap; max-width:39%; overflow:hidden; text-overflow:ellipsis }
+#choices strong { display:block; font-weight:400; overflow:hidden; text-overflow:ellipsis }
+#choices .detail { display:block; font-size:.9em; color:var(--subtle); text-overflow:ellipsis; overflow:hidden }
+#picker.permissions { width:min(360px,100%) }
+#picker.permissions button { padding:7px 9px }
+#picker.permissions .detail { white-space:normal; line-height:1.35 }
+#picker.permissions button[data-mode="full-access"] strong { color:var(--vscode-editorWarning-foreground,#e5b76a) }
+#send,#stop { flex:none; background:var(--vscode-button-background); color:var(--vscode-button-foreground); width:29px; height:29px; border-radius:50% }
+#send:not(:disabled):hover,#stop:not(:disabled):hover { background:var(--vscode-button-hoverBackground) }
+#stop svg { fill:currentColor; stroke:none }
+#stop[data-resume=false] path,#stop[data-resume=true] rect { display:none }
+#send svg { stroke-width:2.3 }
+#mode { position:relative; flex:none; font-size:.91em; padding:5px 8px; border-radius:99px }
+#mode[data-mode="full-access"] { color:var(--vscode-editorWarning-foreground,#e5b76a) }
+#mode:is(:hover,:focus-visible):enabled { background:color-mix(in srgb,var(--vscode-foreground) 11%,transparent) }
+#mode:is(:hover,:focus-visible):enabled[aria-expanded=false]::after {
+  content:attr(data-tip); position:absolute; bottom:calc(100% + 5px); left:-28px; z-index:2;
+  background:var(--vscode-editorHoverWidget-background,var(--glass-base)); color:var(--vscode-foreground);
+  border-radius:99px; box-shadow:0 3px 12px #0003; padding:5px 12px; white-space:nowrap; pointer-events:none
+}
+.elapsed { display:flex; align-items:center; gap:10px; margin:14px 0; color:var(--subtle); font-size:.93em }
+.elapsed::after { content:""; flex:1; height:1px; background:currentColor; opacity:.22 }
+@media(max-width:380px) { #mode { font-size:.82em } }
+@media(max-width:295px) { .model-group { font-size:.85em } }
+@media(max-height:410px) { #welcome { padding:10px 0 } .mark { display:none } #prompt { min-height:2em } }
+@media(max-height:480px) { #steps ol { max-height:18vh } }
+@media(prefers-reduced-transparency:reduce) { #composer,#picker { background:var(--glass-base); backdrop-filter:none } }
+@media(forced-colors:active) { button, #composer, #picker { border:1px solid ButtonText; backdrop-filter:none } }
