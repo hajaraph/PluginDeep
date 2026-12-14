@@ -1,0 +1,125 @@
+name: Release VSIX
+
+# Publication d'une release :
+#   1. Incrémentez "version" dans package.json (+ package-lock.json).
+#   2. Créez les notes dans .github/release/v<version>.md
+#      (à partir du modèle .github/release/release.md).
+#   3. Poussez un tag v<version> : ce workflow lance les tests, construit
+#      plugin-deep-<version>.vsix et publie la GitHub Release avec les notes.
+# Un lancement manuel (workflow_dispatch) construit le VSIX en artefact ;
+# la GitHub Release n'est créée que si "publish_release" est coché.
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Créer ou mettre à jour la GitHub Release (sinon : artefact VSIX uniquement)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Construire et publier le VSIX
+    runs-on: ubuntu-latest
+    steps:
+      - name: Récupérer les sources
+        uses: actions/checkout@v4
+
+      - name: Installer Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Déterminer et vérifier la version
+        id: meta
+        shell: bash
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Version invalide dans package.json : ${VERSION}"
+            exit 1
+          fi
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG_VERSION="${GITHUB_REF_NAME#v}"
+            if [[ "${TAG_VERSION}" != "${VERSION}" ]]; then
+              echo "::error::Le tag ${GITHUB_REF_NAME} ne correspond pas à la version ${VERSION} de package.json. Incrémentez la version dans package.json, puis retaguez."
+              exit 1
+            fi
+          fi
+          PRERELEASE="false"
+          if [[ "${VERSION}" == *-* ]]; then PRERELEASE="true"; fi
+          PUBLISH="false"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" || "${{ inputs.publish_release }}" == "true" ]]; then
+            PUBLISH="true"
+          fi
+          {
+            echo "version=${VERSION}"
+            echo "tag=v${VERSION}"
+            echo "prerelease=${PRERELEASE}"
+            echo "publish=${PUBLISH}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "Version : ${VERSION} (publish_release=${PUBLISH})"
+
+      - name: Préparer les notes de release
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          NOTES=".github/release/v${VERSION}.md"
+          if [[ ! -f "${NOTES}" ]]; then NOTES=".github/release/${VERSION}.md"; fi
+          if [[ ! -f "${NOTES}" ]]; then NOTES=".github/release/release.md"; fi
+          if [[ -f "${NOTES}" ]]; then
+            echo "Notes de release : ${NOTES}"
+            sed "s/{{VERSION}}/${VERSION}/g" "${NOTES}" > release-notes.md
+          else
+            echo "::warning::Aucun fichier de notes dans .github/release/, génération d'un résumé minimal."
+            printf '# PluginDeep v%s\n\nTéléchargez le VSIX ci-joint (`plugin-deep-%s.vsix`) et installez-le depuis **Extensions → … → Installer à partir d’un VSIX…**.\n' "${VERSION}" "${VERSION}" > release-notes.md
+          fi
+
+      - name: Installer les dépendances et lancer les tests
+        run: |
+          npm ci
+          node --test
+
+      - name: Construire le VSIX
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          npx --yes @vscode/vsce@3 package --out "plugin-deep-${VERSION}.vsix"
+          sha256sum "plugin-deep-${VERSION}.vsix" > SHA256SUMS.txt
+          ls -lh "plugin-deep-${VERSION}.vsix" SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publier le VSIX en artefact
+        uses: actions/upload-artifact@v4
+        with:
+          name: plugin-deep-${{ steps.meta.outputs.version }}
+          path: |
+            plugin-deep-${{ steps.meta.outputs.version }}.vsix
+            SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publier la GitHub Release
+        if: steps.meta.outputs.publish == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: PluginDeep ${{ steps.meta.outputs.tag }}
+          body_path: release-notes.md
+          prerelease: ${{ steps.meta.outputs.prerelease }}
+          files: |
+            plugin-deep-${{ steps.meta.outputs.version }}.vsix
+            SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

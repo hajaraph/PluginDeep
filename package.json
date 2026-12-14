@@ -14,7 +14,11 @@
   "icon": "media/logo.png",
   "repository": {
     "type": "git",
-    "url": "https://github.com/plugindeep/plugin-deep"
+    "url": "https://github.com/hajaraph/PluginDeep"
+  },
+  "scripts": {
+    "test": "node --test",
+    "package": "npx --yes @vscode/vsce@3 package"
   },
   "license": "MIT",
   "activationEvents": [
