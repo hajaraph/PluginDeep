@@ -31,6 +31,10 @@ header { justify-content:space-between; gap:6px; padding:7px 14px 7px 7px; borde
 #project svg:first-child { color:var(--subtle) }
 #deepaiDirect { color:var(--subtle); white-space:nowrap; font-size:.88em; flex:none }
 #deepaiDirect.ready { color:var(--vscode-testing-iconPassed,#60be8f) }
+.header-actions { display:flex; align-items:center; gap:2px; flex:none }
+.header-actions button { width:28px; height:28px; padding:0 }
+#deepaiDirect { position:relative }
+#deepaiDirect.ready::after { content:''; position:absolute; right:3px; bottom:3px; width:7px; height:7px; border-radius:50%; background:#3fb950; box-shadow:0 0 0 1.5px var(--vscode-sideBar-background,transparent) }
 #history {
   position:absolute; right:8px; top:44px; z-index:10; width:min(360px,100% - 16px); padding:6px;
   background:var(--vscode-menu-background,var(--glass-base)); border:1px solid var(--glass-edge); border-radius:var(--panel-radius);

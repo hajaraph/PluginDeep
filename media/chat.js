@@ -149,9 +149,9 @@ function update() {
   if (!queueingTouched && state.followUpBehavior) queueing = state.followUpBehavior !== 'steer'
   const directButton = $('#deepaiDirect')
   directButton.classList.toggle('ready', Boolean(directUser))
-  directButton.title = t(directUser ? 'Ouvrir le chat DeepAI direct' : 'Se connecter directement à DeepAI')
-  directButton.querySelector('span').textContent =
-    t(state.direct ? 'DeepAI direct actif' : directUser ? 'Chat direct' : 'DeepAI direct')
+  directButton.title = directUser ? t('DeepAI direct') + ' · ' + directUser
+    : t('Se connecter directement à DeepAI')
+  directButton.setAttribute('aria-label', directButton.title)
   directButton.disabled = Boolean(state.sending)
   document.body.classList.toggle('pending', Boolean(state.pending))
   const busy = state.running || state.sending
@@ -1422,6 +1422,7 @@ function send(type) {
 $('#project').onclick = () => post('project')
 $('#deepaiDirect').onclick = () => post(directUser ? 'deepaiOpenDirect' : 'deepaiLogin')
 $('#historyButton').onclick = () => post('history')
+$('#newThread').onclick = () => post('newThread')
 $('#file').onclick = () => { attachment = undefined; update(); input.focus() }
 $('#image').onclick = () => { clearImage(); issue = ''; update(); input.focus() }
 $('#explain').onclick = () => { explanation = true; post('attach') }

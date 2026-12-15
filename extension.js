@@ -954,6 +954,23 @@ function activate(context) {
         if (data.action === 'release') return directSend(item.text)
         return post({ state: directState() })
       }
+      case 'newThread': {
+        const session = directSession
+        if (!session) return
+        if (session.busy) session.abort?.abort()
+        session.pendingQueue = []
+        session.steerText = undefined
+        session.taskPaused = false
+        session.history = []
+        session.rows = []
+        session.blocks = new Map()
+        session.piFile = undefined
+        session.piLastId = undefined
+        session.piMessageIds = []
+        session.lastUsageInput = undefined
+        session.turnId = undefined
+        return post({ reset: true, state: directState(), messages: session.rows })
+      }
       case 'history': {
         const threads = await listPiSessions(currentFolder())
         return post({ history: threads, fromClock: true })

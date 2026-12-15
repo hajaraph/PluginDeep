@@ -13,13 +13,17 @@
       <svg viewBox="0 0 24 24"><path d="M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></svg>
       <span>Dossier</span><svg class="down" viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg>
     </button>
-    <button id="deepaiDirect" title="Se connecter directement à DeepAI">
-      <svg viewBox="0 0 24 24"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4M10 17l5-5-5-5M15 12H3"/></svg>
-      <span>DeepAI direct</span>
-    </button>
-    <button id="historyButton" title="Historique des conversations" aria-label="Historique des conversations">
-      <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7M3 4v5h5M12 7v5l3 3"/></svg>
-    </button>
+    <div class="header-actions">
+      <button id="newThread" title="Nouvelle conversation" aria-label="Nouvelle conversation">
+        <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+      <button id="historyButton" title="Historique des conversations" aria-label="Historique des conversations">
+        <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7M3 4v5h5M12 7v5l3 3"/></svg>
+      </button>
+      <button id="deepaiDirect" title="Se connecter directement à DeepAI" aria-label="DeepAI direct">
+        <svg viewBox="0 0 24 24"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4M10 17l5-5-5-5M15 12H3"/></svg>
+      </button>
+    </div>
   </header>
   <section id="history" hidden tabindex="-1" aria-label="Conversations du projet"></section>
   <template id="thread-template">
