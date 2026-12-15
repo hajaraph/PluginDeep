@@ -514,15 +514,17 @@ function activate(context) {
     const leading = text.match(/^[/$]([\p{L}\p{N}][\p{L}\p{N}_.-]*)(?:\s+|$)/u)
     if (leading) {
       const first = await skillContent(session, leading[1].replace(/[.-]+$/, '')).catch(() => undefined)
-      if (first?.content) body = text.slice(leading[0].length)
+      if (first) body = text.slice(leading[0].length)
     }
     const blocks = []
     const seenSkills = new Set()
     for (const name of names) {
       const skill = await skillContent(session, name).catch(() => undefined)
-      if (!skill?.content || seenSkills.has(skill.name)) continue
+      if (!skill || seenSkills.has(skill.name)) continue
       seenSkills.add(skill.name)
-      blocks.push('[Skill: ' + skill.name + ']\n' + skill.content)
+      const description = skill.detail ? '\n' + skill.detail : ''
+      blocks.push('[Skill: ' + skill.name + '] Chemin : ' + skill.path.replaceAll('\\', '/') +
+        description + '\nLis ce fichier avec read_file avant de suivre les instructions du skill.')
     }
     return blocks.length ? blocks.join('\n\n') + '\n\n---\n' + body : text
   }
