@@ -30,6 +30,8 @@ header { justify-content:space-between; gap:6px; padding:7px 14px 7px 7px; borde
 #project { font-weight:500 }
 #project svg:first-child { color:var(--subtle) }
 #connection { color:var(--subtle); white-space:nowrap; font-size:.88em }
+#deepaiDirect { color:var(--subtle); white-space:nowrap; font-size:.88em; flex:none }
+#deepaiDirect.ready { color:var(--vscode-testing-iconPassed,#60be8f) }
 #connection::before { content:""; display:inline-block; width:6px; height:6px; margin:0 6px 2px 0; border-radius:50%; background:var(--vscode-editorWarning-foreground) }
 body[data-status=online] #connection::before { background:var(--vscode-testing-iconPassed,#60be8f) }
 body[data-status=offline] #connection::before { background:var(--vscode-errorForeground) }

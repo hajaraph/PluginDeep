@@ -17,7 +17,7 @@ const modes = {
   'full-access': ['Accès complet', 'Accès complet', 'Commandes, fichiers et réseau sans approbation.']
 }
 const post = (type, text) => vscode.postMessage({ type, text })
-let state = {}, connection = 'connecting', attachment, issue, account, explanation = false
+let state = {}, connection = 'connecting', attachment, issue, account, directUser, explanation = false
 let clock, lastEventAt, silent = false
 const durations = new Map()
 let translations = {}
@@ -172,6 +172,12 @@ function renderQueue() {
 function update() {
   const online = connection === 'online'
   $('#connection').textContent = { online: t('En ligne'), connecting: t('Connexion…'), offline: t('Hors ligne') }[connection]
+  const directButton = $('#deepaiDirect')
+  directButton.classList.toggle('ready', Boolean(directUser))
+  directButton.title = t(directUser ? 'Ouvrir le chat DeepAI direct' : 'Se connecter directement à DeepAI')
+  directButton.querySelector('span').textContent =
+    t(state.direct ? 'DeepAI direct actif' : directUser ? 'Chat direct' : 'DeepAI direct')
+  directButton.disabled = Boolean(state.sending)
   document.body.classList.toggle('pending', Boolean(state.pending))
   const busy = state.running || state.sending
   activity.hidden = !state.running
@@ -1388,6 +1394,7 @@ window.addEventListener('message', ({ data }) => {
     issue = data.error
     account = data.account
   }
+  if (data.directAccount !== undefined) directUser = data.directAccount
   if (data.attachment) {
     attachment = data.attachment
     if (explanation && !input.textContent) input.textContent = t('Explique cette sélection et son rôle dans le projet.')
@@ -1433,6 +1440,7 @@ function send(type) {
   vscode.postMessage({ type, target: state.runId, text, image: preview.getAttribute('src') || undefined })
 }
 $('#project').onclick = () => post('project')
+$('#deepaiDirect').onclick = () => post(directUser ? 'deepaiOpenDirect' : 'deepaiLogin')
 $('#title').onclick = () => post('history')
 $('#file').onclick = () => { attachment = undefined; update(); input.focus() }
 $('#image').onclick = () => { clearImage(); issue = ''; update(); input.focus() }

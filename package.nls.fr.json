@@ -9,5 +9,10 @@
   "manual": "Client web sur un autre port",
   "copy": "Copier la sélection pour le chat",
   "browser": "Ouvrir dans le navigateur",
-  "close": "Déconnecter le panneau"
+  "close": "Déconnecter le panneau",
+  "deepaiLogin": "Se connecter directement à DeepAI",
+  "deepaiStatus": "Compte DeepAI direct : état",
+  "deepaiLogout": "Se déconnecter de DeepAI (direct)",
+  "deepaiOpenDirect": "Ouvrir le chat DeepAI direct",
+  "deepaiModels": "DeepAI direct : modèles et niveaux Think"
 }

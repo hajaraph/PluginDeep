@@ -6,10 +6,12 @@ const server = require('./server')
 const { Chat } = require('./chat')
 const { reverseEdits, captureFiles } = require('./changes')
 const { reviewHtml } = require('./review')
-const { markdownFileLink } = require('./markdown')
+const { markdownFileLink, renderMarkdown } = require('./markdown')
 const { projectFiles, fileReference, folderReference, resolveFolderMention, resolveMention } = require('./composer')
 const { rpc } = require('./rpc')
 const { localOrigin, formatSelection } = require('./helpers')
+const { DEEPAI_SECRET_KEY, parseAccount, startDeepAISignIn } = require('./deepai-auth')
+const { DeepAIClient, defaultEffort, detectMachineFingerprint, effortsForModel, isFreeModel } = require('./deepai-client')
 const english = require('./media/en.json')
 
 function activate(context) {
@@ -18,13 +20,14 @@ function activate(context) {
   const locale = /^fr(?:-|$)/i.test(env.language) ? 'fr' : 'en-US'
   const translations = locale === 'fr' ? {} : english
   const t = text => translations[text] ?? text
-  let view, chat, client, origin, retry, timer
+  let view, chat, client, origin, retry, timer, directLogin, directClient, directSession, directOutput
   let generation = 0
   const previews = new Map()
   context.subscriptions.push(workspace.registerTextDocumentContentProvider('plugindeep-diff', {
     provideTextDocumentContent: uri => previews.get(uri.path)
   }))
   const mcpCommands = { mcpList: 'workbench.mcp.listServer', mcpResources: 'workbench.mcp.browseResources' }
+  context.subscriptions.push({ dispose: () => directLogin?.cancel() })
 
   function register(id, action) {
     context.subscriptions.push(commands.registerCommand('pluginDeep.' + id, action))
@@ -38,6 +41,7 @@ function activate(context) {
     generation++
     clearTimeout(retry)
     clearTimeout(timer)
+    directSession?.abort?.abort()
     client?.close()
     client = chat = undefined
     commands.executeCommand('setContext', 'pluginDeep.open', false)
@@ -298,17 +302,296 @@ function activate(context) {
     }
   }
 
+  async function deepaiLogin() {
+    if (env.remoteName) {
+      return window.showErrorMessage(t('Connexion DeepAI directe uniquement dans une fenêtre locale (pas en distant).'))
+    }
+    if (directLogin) {
+      return window.showInformationMessage(t('Connexion DeepAI directe déjà en cours.'))
+    }
+    const session = startDeepAISignIn()
+    directLogin = session
+    try {
+      const url = await session.ready
+      void window.showInformationMessage(t('Ouvrez le navigateur pour vous connecter à DeepAI (Google ou Apple), puis revenez ici.'))
+      if (directLogin !== session) return
+      if (!await env.openExternal(Uri.parse(url))) throw new Error(t('Le navigateur n’a pas pu être ouvert.'))
+      const account = await session.wait()
+      if (directLogin !== session) return
+      await context.secrets.store(DEEPAI_SECRET_KEY, JSON.stringify(account))
+      window.showInformationMessage(
+        t('Connecté directement à DeepAI') +
+        (account.username ? ' : ' + account.username : '') + ' — ' + t('clé enregistrée dans le stockage sécurisé de VS Code.'))
+      post({ directAccount: account.username || '' })
+    } catch (error) {
+      if (error?.code !== 'DEEPAI_AUTH_CANCELLED') {
+        window.showErrorMessage(t('Connexion directe à DeepAI impossible.') + (error?.message ? ' ' + error.message : ''))
+      }
+    } finally {
+      if (directLogin === session) directLogin = undefined
+    }
+  }
+
+  async function deepaiStatus() {
+    const account = parseAccount(await context.secrets.get(DEEPAI_SECRET_KEY))
+    if (!account) {
+      const raw = await context.secrets.get(DEEPAI_SECRET_KEY)
+      if (raw) await context.secrets.delete(DEEPAI_SECRET_KEY)
+      return window.showInformationMessage(t('Aucun compte DeepAI direct enregistré. Lancez « Se connecter directement à DeepAI ».'))
+    }
+    const date = account.obtainedAt ? new Date(account.obtainedAt).toLocaleDateString(locale) : ''
+    return window.showInformationMessage(
+      t('Compte DeepAI direct') + ' : ' + (account.username || 'DeepAI') +
+      (account.isPro ? ' (Pro)' : '') + (date ? ' — ' + date : '') +
+      ' — ' + t('clé enregistrée dans le stockage sécurisé de VS Code.'))
+  }
+
+  async function deepaiLogout() {
+    directLogin?.cancel()
+    directLogin = undefined
+    directSession?.abort?.abort()
+    directSession = undefined
+    directClient?.setApiKey('')
+    await context.secrets.delete(DEEPAI_SECRET_KEY)
+    post({ directAccount: '', reset: true, connection: 'offline', error: 'Compte DeepAI direct supprimé.' })
+    return window.showInformationMessage(t('Compte DeepAI direct supprimé de PluginDeep.'))
+  }
+
+  async function directAccount() {
+    return parseAccount(await context.secrets.get(DEEPAI_SECRET_KEY))
+  }
+
+  async function ensureDirectClient() {
+    let account = await directAccount()
+    if (!account) {
+      await deepaiLogin()
+      account = await directAccount()
+      if (!account) return undefined
+    }
+    if (!directClient) {
+      directClient = new DeepAIClient()
+      directClient.setMachine(await detectMachineFingerprint().catch(() => ''))
+    }
+    directClient.setApiKey(account.apiKey)
+    return directClient
+  }
+
+  function directErrorMessage(error) {
+    switch (error?.code) {
+      case 'social_login_required': return t('DeepAI exige un compte connecté via Google ou Apple pour l’inférence. Reconnectez-vous avec Google/Apple.')
+      case 'network_bound': return t('Quota direct DeepAI atteint pour ce réseau. Réessayez plus tard.')
+      case 'check_in_refused': return t('Check-in DeepAI du jour épuisé. La réponse peut venir d’un backend secondaire.')
+      case 'lane_version_unsupported': return t('Version DeepAI (lane) refusée. Mettez à jour PluginDeep.')
+      case 'machine_required': return t('Empreinte machine introuvable. Définissez DEEPAI_MACHINE_ID puis rouvrez VS Code.')
+      case 'auth_required': case 'invalid_api_key': case 'email_unverified':
+        return t('Session DeepAI directe invalide. Reconnectez-vous.')
+    }
+    if (error?.status === 426) return t('Version DeepAI (lane) refusée. Mettez à jour PluginDeep.')
+    return error?.message || t('Requête DeepAI directe impossible.')
+  }
+
+  function directState() {
+    const session = directSession
+    const model = session?.model
+    const levels = effortsForModel(model)
+    return {
+      direct: true,
+      ready: Boolean(model), loading: false,
+      sending: Boolean(session?.busy), running: Boolean(session?.busy),
+      phase: session?.busy ? 'waiting' : undefined,
+      model: model?.name || model?.id, provider: t('DeepAI direct'),
+      project: currentFolder() ? basename(currentFolder()) : t('DeepAI direct'),
+      title: t('DeepAI direct'),
+      needsAccount: false, unavailable: false,
+      models: (session?.models || []).map(entry => ({
+        label: entry.name || entry.id, description: t('DeepAI direct'),
+        instanceId: 'deepai-direct', model: entry.id
+      })),
+      selected: model ? { instanceId: 'deepai-direct', model: model.id } : undefined,
+      levels, effortId: session?.effortId,
+      effort: levels.find(level => level.id === session?.effortId)?.label,
+      modes: [], mode: 'approval-required', queue: [],
+      pending: false, submitting: undefined, failure: undefined
+    }
+  }
+
+  async function deepaiModels() {
+    const clientInstance = await ensureDirectClient()
+    if (!clientInstance) return
+    let models
+    try {
+      models = await window.withProgress({
+        location: vscode.ProgressLocation.Notification,
+        title: t('Récupération des modèles DeepAI…'), cancellable: false
+      }, () => clientInstance.listModels())
+    } catch (error) {
+      return window.showErrorMessage(directErrorMessage(error))
+    }
+    if (!directOutput) {
+      directOutput = window.createOutputChannel('PluginDeep Direct')
+      context.subscriptions.push(directOutput)
+    }
+    directOutput.clear()
+    directOutput.show(true)
+    directOutput.appendLine(`DeepAI direct — ${models.length} modèle(s) (lane ${clientInstance.lane})`)
+    for (const model of models) {
+      const efforts = effortsForModel(model).map(effort => effort.label).join(', ') || '—'
+      directOutput.appendLine(`• ${model.name || model.id} (${model.id}) — contexte ${model.contextWindow || '?'}${isFreeModel(model) ? ' — gratuit' : model.premier ? ' — premier' : ''} — Think : ${efforts}`)
+    }
+    const picked = await window.showQuickPick(models.map(model => ({
+      label: model.name || model.id, description: model.id,
+      detail: `${model.contextWindow || '?'} tokens · Think : ${effortsForModel(model).map(effort => effort.label).join(', ') || '—'}`,
+      model
+    })), { title: t('Modèles DeepAI directs'), placeHolder: t('Choisissez un modèle') })
+    if (picked) {
+      window.showInformationMessage(`${picked.model.name || picked.model.id} — Think : ${effortsForModel(picked.model).map(effort => effort.label).join(', ') || t('aucun')}`)
+    }
+  }
+
+  async function openDirectPanel() {
+    const clientInstance = await ensureDirectClient()
+    if (!clientInstance) return
+    if (!directSession || (!directSession.pending && !directSession.model)) {
+      directSession = { pending: true, models: [], model: undefined, history: [], rows: [], blocks: new Map(), busy: false }
+    }
+    await commands.executeCommand('pluginDeep.chat.focus')
+    disconnect()
+    const id = generation
+    post({ connection: 'connecting' })
+    let models
+    try {
+      models = await window.withProgress({
+        location: vscode.ProgressLocation.Notification,
+        title: t('Récupération des modèles DeepAI…'), cancellable: false
+      }, () => clientInstance.listModels())
+    } catch (error) {
+      if (generation !== id) return
+      directSession = undefined
+      post({ connection: 'offline', error: directErrorMessage(error) })
+      return window.showErrorMessage(directErrorMessage(error))
+    }
+    if (generation !== id) return
+    if (!models.length) {
+      directSession = undefined
+      return post({ connection: 'offline', error: t('Aucun modèle DeepAI reçu.') })
+    }
+    const model = models.find(entry => entry.reasoning && isFreeModel(entry)) ||
+      models.find(entry => entry.reasoning) || models[0]
+    directSession = {
+      models, model, effortId: defaultEffort(model),
+      history: [], rows: [], blocks: new Map(), busy: false
+    }
+    commands.executeCommand('setContext', 'pluginDeep.open', true)
+    post({ reset: true, connection: 'online', state: directState(), messages: [] })
+  }
+
+  function setDirectModel(request) {
+    const session = directSession
+    if (!session?.models || !request || session.busy) return
+    const model = session.models.find(entry => entry.id === request.model)
+    if (!model) return
+    if (request.effort !== undefined &&
+      !effortsForModel(model).some(effort => effort.id === request.effort)) return
+    session.model = model
+    if (request.effort !== undefined) session.effortId = request.effort
+    if (!effortsForModel(model).some(effort => effort.id === session.effortId)) {
+      session.effortId = defaultEffort(model)
+    }
+    post({ state: directState() })
+  }
+
+  async function directSend(text, image) {
+    const session = directSession
+    if (!session?.model || session.busy || !text || !directClient) return
+    if (image) return post({ error: t('Images indisponibles en chat direct pour le moment.') })
+    session.busy = true
+    session.abort = new AbortController()
+    const userId = randomBytes(16).toString('hex')
+    const assistantId = randomBytes(16).toString('hex')
+    const userRow = {
+      id: userId, role: 'user', text,
+      markdownHtml: renderMarkdown(text, session.blocks, userId, false), sentAt: Date.now()
+    }
+    session.rows.push(userRow)
+    session.history.push({ role: 'user', content: text })
+    post({ sent: true, state: directState(), messages: [userRow] })
+    const assistantRow = {
+      id: assistantId, role: 'assistant', text: '', markdownHtml: '', streaming: true,
+      model: session.model.name || session.model.id, runId: assistantId
+    }
+    session.rows.push(assistantRow)
+    post({ state: directState(), messages: [assistantRow] })
+    let output = ''
+    let failure
+    let last = 0
+    try {
+      const result = await directClient.chat({
+        model: session.model, effort: session.effortId, messages: session.history,
+        signal: session.abort.signal,
+        onText: delta => {
+          output += delta
+          const now = Date.now()
+          if (now - last >= 80) {
+            last = now
+            assistantRow.text = output
+            assistantRow.markdownHtml = renderMarkdown(output, session.blocks, assistantId, true)
+            post({ messages: [{ ...assistantRow }] })
+          }
+        }
+      })
+      output = result.text || output
+      assistantRow.text = output
+      assistantRow.markdownHtml = renderMarkdown(output, session.blocks, assistantId, false)
+      assistantRow.streaming = false
+      if (output) session.history.push({ role: 'assistant', content: output })
+    } catch (error) {
+      assistantRow.streaming = false
+      if (session.abort.signal.aborted || error?.name === 'AbortError') {
+        assistantRow.text = output || t('Génération interrompue.')
+        assistantRow.markdownHtml = renderMarkdown(assistantRow.text, session.blocks, assistantId, false)
+        if (output) session.history.push({ role: 'assistant', content: output })
+      } else {
+        failure = directErrorMessage(error)
+        session.history.pop()
+        session.rows = session.rows.filter(row => row !== userRow && row !== assistantRow)
+      }
+    }
+    session.busy = false
+    session.abort = undefined
+    if (failure) post({ reset: true, error: failure, state: directState(), messages: session.rows })
+    else if (session.rows.includes(assistantRow)) post({ state: directState(), messages: [{ ...assistantRow }] })
+  }
+
   async function receive(data) {
     if (!data || typeof data.type !== 'string') return
     switch (data.type) {
-      case 'ready':
+      case 'ready': {
         if (viewReady) return
         viewReady = true
         post({ locale, translations })
         if (queuedAttachment) post({ attachment: queuedAttachment })
         queuedAttachment = undefined
+        const account = await directAccount()
+        post({ directAccount: account?.username || '' })
+        if (directSession?.pending) return
+        if (directSession) {
+          commands.executeCommand('setContext', 'pluginDeep.open', true)
+          return post({ reset: true, connection: 'online', state: directState(), messages: directSession.rows || [] })
+        }
+        if (account && !chat) {
+          return post({ connection: 'offline', error: t('Compte DeepAI direct prêt. Ouvrez le chat direct ci-dessus, ou reconnectez le serveur local.') })
+        }
         return open()
-      case 'reconnect': return open()
+      }
+      case 'deepaiLogin': return deepaiLogin()
+      case 'deepaiOpenDirect': return openDirectPanel()
+      case 'deepaiModels': return deepaiModels()
+      case 'reconnect':
+        if (directSession && !chat) {
+          return post({ reset: true, connection: 'online', state: directState(), messages: directSession.rows || [] })
+        }
+        directSession = undefined
+        return open()
       case 'attach': return attach()
       case 'previewImage': return chat?.previewImage(data.text)
       case 'loadRead': return chat?.loadRead(data.text)
@@ -321,7 +604,9 @@ function activate(context) {
         if (data.type === 'selectThread') return current.select(thread.id)
         return current.deleteThread(thread.id)
       }
-      case 'model': return chat?.setModel(data.text)
+      case 'model':
+        if (!chat && directSession) return setDirectModel(data.text)
+        return chat?.setModel(data.text)
       case 'mode': {
         const current = chat
         if (!workspace.isTrusted || !current?.canConfigure || !current.modes.includes(data.text) || current.mode === data.text) return
@@ -442,12 +727,16 @@ function activate(context) {
         return
       }
       case 'pause':
+        if (!chat && directSession) { directSession.abort?.abort(); return }
         if (workspace.isTrusted) return chat?.togglePause(data.target, data.resume)
         return
       case 'queueAction':
         if (workspace.isTrusted) return chat?.queueAction(data.action, data.id, data.target)
         return
       case 'send': case 'queue': case 'steer': {
+        if (!chat && directSession && typeof data.text === 'string') {
+          return directSend(data.text.trim(), data.image)
+        }
         if (!chat || !workspace.isTrusted || typeof data.text !== 'string') return
         if (data.text.length > 100000) return post({ error: 'Le message dépasse 100 000 caractères.' })
         return chat.send(data.text.trim(), data.image, data.type, data.target)
@@ -502,6 +791,11 @@ function activate(context) {
     post({ connection: 'offline' })
   })
   register('pair', () => official(true))
+  register('deepaiLogin', deepaiLogin)
+  register('deepaiStatus', deepaiStatus)
+  register('deepaiLogout', deepaiLogout)
+  register('deepaiOpenDirect', openDirectPanel)
+  register('deepaiModels', deepaiModels)
   register('chatOpen', () => commands.executeCommand('pluginDeep.chat.focus'))
   register('browser', () => official(false))
   register('manual', async () => {

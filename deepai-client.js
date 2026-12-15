@@ -1,0 +1,542 @@
+const { execFile } = require('node:child_process')
+const { createHash, randomBytes } = require('node:crypto')
+const { readFile } = require('node:fs/promises')
+const { promisify } = require('node:util')
+const { modelUrl } = require('./deepai-auth')
+
+const execFileAsync = promisify(execFile)
+
+const LANE_VERSION = '8'
+const APP_VERSION = '0.3.52'
+const CHECK_IN_MIN_INTERVAL_MS = 30000
+const CHECK_IN_REFUSED_LOCK_MS = 6 * 60 * 60 * 1000
+const LANE_PROBE_COOLDOWN_MS = 60000
+
+const REASONING_EFFORTS = [
+  { id: 'off', label: 'Off' },
+  { id: 'minimal', label: 'Minimal' },
+  { id: 'low', label: 'Low' },
+  { id: 'medium', label: 'Medium' },
+  { id: 'high', label: 'High' },
+  { id: 'xhigh', label: 'Extra High' },
+  { id: 'max', label: 'Max' }
+]
+
+// Même table de capacités que le provider DeepAI de Desktop 0.3.59.
+const ALWAYS_THINKS = { off: null, minimal: null }
+const LOW_OR_HIGH = { ...ALWAYS_THINKS, medium: null }
+const NO_OFF = { off: null }
+const DEEPSEEK_EFFORTS = { minimal: null, medium: null, max: 'xhigh' }
+const THINKING_LEVEL_MAPS = {
+  'glm-5.3': LOW_OR_HIGH,
+  'glm-5.3-flash': LOW_OR_HIGH,
+  'kimi-k3': LOW_OR_HIGH,
+  'kimi-k3.1-pro': LOW_OR_HIGH,
+  'qwen-3.8-flash': { ...ALWAYS_THINKS, high: 'xhigh' },
+  'qwen-3.8-max-prime': { ...ALWAYS_THINKS, high: 'xhigh' },
+  'mimo-2.6-flash': { off: 'none', minimal: null, low: null, medium: null },
+  'mimo-2.6-pro': { off: 'none', minimal: null, low: null, medium: null },
+  'minimax-m3.1-flash': ALWAYS_THINKS,
+  'muse-ember': { ...NO_OFF, xhigh: 'xhigh', max: 'max' },
+  'muse-spark-1.3': NO_OFF,
+  'muse-wonder': NO_OFF,
+  'gpt-6-luna': { off: 'none', minimal: null },
+  'gpt-6.1-terra': { off: 'none', minimal: null },
+  'gpt-6.1-sol': ALWAYS_THINKS,
+  'gpt-6-astra': ALWAYS_THINKS,
+  'gemini-4-argon': ALWAYS_THINKS,
+  'gemini-4-hydrogen': ALWAYS_THINKS,
+  'gemini-4-carbon': ALWAYS_THINKS,
+  'claude-haiku-5-5': { off: 'none', minimal: null },
+  'claude-sonnet-5-5': ALWAYS_THINKS,
+  'claude-opus-5-5': ALWAYS_THINKS,
+  'claude-fable-5-2': NO_OFF,
+  'deepseek-v4.1-flash': DEEPSEEK_EFFORTS,
+  'deepseek-v4.1-flash-fast': DEEPSEEK_EFFORTS
+}
+
+const DESKTOP_CHAT_KEYS = new Set([
+  'model', 'messages', 'tools', 'tool_choice', 'parallel_tool_calls',
+  'max_tokens', 'max_completion_tokens', 'temperature', 'top_p', 'stop',
+  'stream', 'stream_options', 'store', 'seed', 'service_tier',
+  'reasoning_effort', 'prompt_cache_key'
+])
+
+const DEFAULT_SYSTEM_PROMPT = "You are a helpful AI assistant. Answer the user's request directly."
+
+class UpstreamError extends Error {
+  constructor(status, code, message, body = '') {
+    super(message)
+    this.name = 'UpstreamError'
+    this.status = status
+    this.code = code
+    this.body = body
+  }
+
+  get laneUnsupported() { return this.status === 426 || this.code === 'lane_version_unsupported' }
+  get checkInRefused() { return this.code === 'check_in_refused' }
+  get bodyRejected() {
+    if (this.status !== 400) return false
+    const text = this.body.toLowerCase()
+    return text.includes('not one deepai code sends') || text.includes('cannot be accepted')
+  }
+}
+
+function errorCodeOf(body) {
+  try {
+    const parsed = JSON.parse(body)
+    const code = parsed?.error?.code ?? parsed?.code
+    return typeof code === 'string' ? code : ''
+  } catch { return '' }
+}
+
+function errorMessageOf(body) {
+  try {
+    const parsed = JSON.parse(body)
+    if (typeof parsed?.error?.message === 'string') return parsed.error.message
+    if (typeof parsed?.message === 'string') return parsed.message
+  } catch { /* pas du JSON */ }
+  return body.trim().slice(0, 200)
+}
+
+function laneCandidates(compiled = LANE_VERSION) {
+  const base = Number.parseInt(compiled, 10)
+  if (!Number.isFinite(base)) return [compiled]
+  const out = []
+  for (let lane = base; lane <= base + 6; lane += 1) out.push(String(lane))
+  for (let lane = base - 1; lane >= 2; lane -= 1) out.push(String(lane))
+  return out
+}
+
+function endpointFor(model) {
+  return model?.api === 'openai-responses' ? 'responses' : 'chat'
+}
+
+function thinkingLevelMap(model) {
+  return THINKING_LEVEL_MAPS[model?.id] || {}
+}
+
+function effortsForModel(model) {
+  if (!model?.reasoning) return []
+  const map = thinkingLevelMap(model)
+  return REASONING_EFFORTS.filter(effort => {
+    if (map[effort.id] === null || endpointFor(model) === 'responses' && effort.id === 'off') return false
+    return effort.id !== 'xhigh' && effort.id !== 'max' || map[effort.id] !== undefined
+  }).map(effort => ({ ...effort }))
+}
+
+function defaultEffort(model) {
+  const efforts = effortsForModel(model)
+  const preferred = model?.id?.startsWith('deepseek-v4.1-flash') ? 'high' : 'medium'
+  return efforts.some(effort => effort.id === preferred) ? preferred :
+    efforts.find(effort => effort.id !== 'off')?.id || efforts[0]?.id
+}
+
+function upstreamEffort(model, effort) {
+  const mapped = thinkingLevelMap(model)[effort]
+  return typeof mapped === 'string' ? mapped : effort === 'off' ? 'none' : effort
+}
+
+function isFreeModel(model) {
+  if (model?.theosPerRequest !== undefined) {
+    const value = Number.parseFloat(model.theosPerRequest)
+    if (Number.isFinite(value)) return value === 0
+  }
+  return model?.premier !== true
+}
+
+function normalizeModel(raw) {
+  if (!raw || typeof raw !== 'object') return undefined
+  const id = typeof raw.id === 'string' ? raw.id.trim() : ''
+  if (!id) return undefined
+  return {
+    id,
+    name: typeof raw.name === 'string' && raw.name ? raw.name : id,
+    reasoning: raw.reasoning === true,
+    input: Array.isArray(raw.input) ? raw.input.filter(value => typeof value === 'string') : [],
+    contextWindow: typeof raw.contextWindow === 'number' ? raw.contextWindow : undefined,
+    maxTokens: typeof raw.maxTokens === 'number' ? raw.maxTokens : undefined,
+    premier: raw.premier === true,
+    api: typeof raw.api === 'string' ? raw.api : undefined,
+    theosPerRequest: typeof raw.theosPerRequest === 'string' ? raw.theosPerRequest : undefined
+  }
+}
+
+const PLACEHOLDER_UUIDS = new Set([
+  '00000000-0000-0000-0000-000000000000',
+  'ffffffff-ffff-ffff-ffff-ffffffffffff',
+  '03000200-0400-0500-0006-000700080009'
+])
+
+function machineFingerprint(raw) {
+  const value = String(raw || '').trim().toLowerCase()
+  return value ? createHash('sha256').update(value, 'utf8').digest('hex') : ''
+}
+
+async function windowsRawUuid() {
+  try {
+    const { stdout } = await execFileAsync('powershell', [
+      '-NoProfile', '-NonInteractive', '-Command',
+      '(Get-CimInstance Win32_ComputerSystemProduct).UUID'
+    ], { timeout: 8000, windowsHide: true })
+    const uuid = stdout.trim()
+    if (uuid && !PLACEHOLDER_UUIDS.has(uuid.toLowerCase())) return uuid
+  } catch { /* repli registre */ }
+  try {
+    const { stdout } = await execFileAsync('reg', [
+      'query', 'HKLM\\SOFTWARE\\Microsoft\\Cryptography', '/v', 'MachineGuid'
+    ], { timeout: 8000, windowsHide: true })
+    return /MachineGuid\s+REG_SZ\s+(\S+)/i.exec(stdout)?.[1]?.trim() || ''
+  } catch { return '' }
+}
+
+async function detectMachineFingerprint(env = process.env) {
+  const override = (env.DEEPAI_MACHINE_ID || '').trim()
+  if (override) return machineFingerprint(override)
+  let raw = ''
+  if (process.platform === 'win32') raw = await windowsRawUuid()
+  else if (process.platform === 'darwin') {
+    try {
+      const { stdout } = await execFileAsync('ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice'], { timeout: 8000 })
+      raw = /"IOPlatformUUID"\s*=\s*"([^"]+)"/.exec(stdout)?.[1] || ''
+    } catch { raw = '' }
+  } else {
+    for (const path of ['/sys/class/dmi/id/product_uuid', '/etc/machine-id']) {
+      try {
+        raw = (await readFile(path, 'utf8')).trim()
+        if (raw && !PLACEHOLDER_UUIDS.has(raw.toLowerCase())) break
+        raw = ''
+      } catch { raw = '' }
+    }
+  }
+  return machineFingerprint(raw)
+}
+
+function isValidCheckIn(value) {
+  return Boolean(value) && Number.isFinite(value.seconds) && value.seconds > 0 &&
+    /^[0-9a-f]{32}$/.test(value.nonce || '')
+}
+
+class DeepAIClient {
+  #checkIns = new Map()
+  #laneCheckedAt = 0
+
+  constructor(options = {}) {
+    this.fetchImpl = options.fetch || fetch
+    this.env = options.env || process.env
+    this.lane = options.lane || LANE_VERSION
+    this.apiKey = ''
+    this.machine = options.machine || ''
+    this.instance = randomBytes(16).toString('hex')
+    this.startedAt = Date.now()
+  }
+
+  setApiKey(key) { this.apiKey = String(key || '').trim() }
+  setMachine(fingerprint) { this.machine = String(fingerprint || '').trim() }
+
+  #state(key = this.apiKey) {
+    let state = this.#checkIns.get(key)
+    if (!state) {
+      state = { challenge: undefined, notedAt: 0, attemptedAt: 0, ackedNonce: '', refusedUntil: 0, lastRelay: 0 }
+      this.#checkIns.set(key, state)
+    }
+    return state
+  }
+
+  #headers(extra = {}) {
+    const headers = {
+      'User-Agent': 'node',
+      Accept: '*/*',
+      'Accept-Language': '*',
+      'Sec-Fetch-Mode': 'cors',
+      'Content-Type': 'application/json',
+      'X-DeepAI-Code-Theos': this.lane,
+      'X-DeepAI-Code-Instance': this.instance,
+      ...extra
+    }
+    if (this.machine) headers['X-DeepAI-Code-Machine'] = this.machine
+    if (this.apiKey) headers['Api-Key'] = this.apiKey
+    return headers
+  }
+
+  async #toError(response, operation) {
+    const body = await response.text().catch(() => '')
+    return new UpstreamError(
+      response.status, errorCodeOf(body),
+      `${operation} refusé (HTTP ${response.status})${errorMessageOf(body) ? ' : ' + errorMessageOf(body) : ''}`,
+      body)
+  }
+
+  async #fetchModelsOnce(signal) {
+    const response = await this.fetchImpl(modelUrl('/models', this.env), {
+      method: 'GET', headers: this.#headers(), redirect: 'manual', signal
+    })
+    if (!response.ok) throw await this.#toError(response, 'Liste des modèles DeepAI')
+    const payload = await response.json().catch(() => ({}))
+    const list = Array.isArray(payload.data) ? payload.data :
+      Array.isArray(payload.models) ? payload.models : []
+    return list.map(normalizeModel).filter(Boolean)
+  }
+
+  async probeLane(signal) {
+    const previous = this.lane
+    for (const lane of laneCandidates()) {
+      this.lane = lane
+      try {
+        const response = await this.fetchImpl(modelUrl('/models', this.env), {
+          method: 'GET', headers: this.#headers(), redirect: 'manual', signal
+        })
+        if (response.ok || response.status === 401) return lane
+        if (response.status !== 426) { this.lane = previous; return previous }
+      } catch { this.lane = previous; return previous }
+    }
+    this.lane = previous
+    return previous
+  }
+
+  async #revalidateLane(signal) {
+    const now = Date.now()
+    if (this.#laneCheckedAt > 0 && now - this.#laneCheckedAt < LANE_PROBE_COOLDOWN_MS) return this.lane
+    this.#laneCheckedAt = now
+    return this.probeLane(signal)
+  }
+
+  async listModels(signal) {
+    try {
+      return await this.#fetchModelsOnce(signal)
+    } catch (error) {
+      if (!error.laneUnsupported) throw error
+      const before = this.lane
+      await this.probeLane(signal).catch(() => before)
+      if (this.lane === before) throw error
+      return this.#fetchModelsOnce(signal)
+    }
+  }
+
+  #captureChallenge(key, body) {
+    let raw
+    try { raw = JSON.parse(body)?.check_in } catch { return }
+    const candidate = {
+      nonce: typeof raw?.nonce === 'string' ? raw.nonce.trim() : '',
+      seconds: typeof raw?.seconds === 'number' ? raw.seconds : 0
+    }
+    if (!isValidCheckIn(candidate)) return
+    const state = this.#state(key)
+    state.challenge = candidate
+    state.notedAt = Date.now()
+  }
+
+  async theos(signal) {
+    const key = this.apiKey
+    const state = this.#state(key)
+    const headers = this.#headers()
+    const challenge = state.challenge
+    const ttl = challenge && challenge.seconds > 0 ? challenge.seconds : 600
+    if (challenge?.nonce) headers['X-DeepAI-Code-Check-In'] = challenge.nonce
+    const relayed = state.lastRelay > 0 && Date.now() - state.lastRelay < ttl * 1000
+    const up = Math.max(0, Math.floor((Date.now() - this.startedAt) / 1000))
+    headers['X-DeepAI-Code-Beacon'] = `v=${APP_VERSION};up=${up};pi=${relayed ? 1 : 0}`
+    const sentNonce = headers['X-DeepAI-Code-Check-In'] || ''
+
+    const response = await this.fetchImpl(modelUrl('/theos', this.env), {
+      method: 'GET', headers, redirect: 'manual', signal
+    })
+    const body = await response.text().catch(() => '')
+    if (sentNonce) state.ackedNonce = sentNonce
+    state.attemptedAt = Date.now()
+    this.#captureChallenge(key, body)
+    if (!response.ok) {
+      const error = new UpstreamError(
+        response.status, errorCodeOf(body),
+        `Check-in DeepAI refusé (HTTP ${response.status})${errorMessageOf(body) ? ' : ' + errorMessageOf(body) : ''}`,
+        body)
+      if (error.checkInRefused) state.refusedUntil = Date.now() + CHECK_IN_REFUSED_LOCK_MS
+      throw error
+    }
+    try { return JSON.parse(body) } catch { return {} }
+  }
+
+  async ensureCheckIn(signal) {
+    if (!this.apiKey) return
+    const state = this.#state()
+    const now = Date.now()
+    if (state.refusedUntil > 0 && now < state.refusedUntil) return
+    const challenge = state.challenge
+    const hasChallenge = isValidCheckIn(challenge)
+    const needAck = hasChallenge && challenge.nonce !== state.ackedNonce
+    if (hasChallenge && !needAck && now - state.notedAt < (challenge.seconds * 1000) / 2) return
+    if (state.attemptedAt > 0 && now - state.attemptedAt < CHECK_IN_MIN_INTERVAL_MS) return
+    try { await this.theos(signal) } catch { /* le check-in ne bloque pas l’inférence */ }
+  }
+
+  #chatBody(options) {
+    const messages = (options.messages || []).map(message => ({
+      role: message.role || 'user',
+      content: typeof message.content === 'string' ? message.content : String(message.content ?? '')
+    }))
+    if (!messages.some(message => message.role === 'system' || message.role === 'developer')) {
+      messages.unshift({ role: 'system', content: options.system || DEFAULT_SYSTEM_PROMPT })
+    }
+    const body = {
+      model: options.modelId,
+      messages,
+      stream: true,
+      stream_options: { include_usage: true },
+      store: false
+    }
+    if (options.effort) body.reasoning_effort = upstreamEffort(options.model, options.effort)
+    return body
+  }
+
+  #responsesBody(options) {
+    const input = (options.messages || [])
+      .filter(message => message.role !== 'system')
+      .map(message => ({
+        role: message.role || 'user',
+        content: typeof message.content === 'string' ? message.content : String(message.content ?? '')
+      }))
+    const body = { model: options.modelId, input, stream: true }
+    const effort = options.effort && options.effort !== 'off' && options.effort !== 'none' ?
+      upstreamEffort(options.model, options.effort) : undefined
+    if (effort) body.reasoning = { effort }
+    return body
+  }
+
+  #chatFallback(body) {
+    const strict = {}
+    for (const [key, value] of Object.entries(body)) {
+      if (DESKTOP_CHAT_KEYS.has(key)) strict[key] = value
+    }
+    const messages = Array.isArray(strict.messages) ? strict.messages : []
+    if (!messages.some(message => message.role === 'system' || message.role === 'developer')) {
+      strict.messages = [{ role: 'system', content: DEFAULT_SYSTEM_PROMPT }, ...messages]
+    }
+    return strict
+  }
+
+  async #post(modelEntry, body, signal) {
+    if (this.apiKey) this.#state().lastRelay = Date.now()
+    const path = endpointFor(modelEntry) === 'responses' ? '/responses' : '/chat/completions'
+    return this.fetchImpl(modelUrl(path, this.env), {
+      method: 'POST', headers: this.#headers(), body: JSON.stringify(body), redirect: 'manual', signal
+    })
+  }
+
+  async #readSse(response, endpoint, handlers) {
+    const decoder = new TextDecoder()
+    let buffer = ''
+    const dispatch = raw => {
+      const data = raw.split('\n')
+        .filter(line => line.startsWith('data:'))
+        .map(line => line.slice(5).trim())
+        .join('\n')
+      if (!data || data === '[DONE]') return
+      let frame
+      try { frame = JSON.parse(data) } catch { return }
+      if (endpoint === 'responses') {
+        if (frame.type === 'response.output_text.delta' && typeof frame.delta === 'string') {
+          handlers.onText?.(frame.delta)
+        } else if (frame.type === 'response.reasoning_summary_text.delta' && typeof frame.delta === 'string') {
+          handlers.onReasoning?.(frame.delta)
+        } else if (frame.type === 'response.completed') {
+          handlers.onUsage?.(frame.response?.usage)
+        }
+        return
+      }
+      const choice = frame.choices?.[0]
+      const delta = choice?.delta || {}
+      const reasoning = delta.reasoning_content || delta.reasoning
+      if (typeof reasoning === 'string' && reasoning) handlers.onReasoning?.(reasoning)
+      if (typeof delta.content === 'string' && delta.content) handlers.onText?.(delta.content)
+      for (const tool of delta.tool_calls || []) {
+        handlers.onToolCall?.({
+          index: tool.index || 0,
+          id: tool.id || '',
+          name: tool.function?.name || '',
+          args: tool.function?.arguments || ''
+        })
+      }
+      if (choice?.finish_reason) handlers.onFinish?.(choice.finish_reason)
+      if (frame.usage) handlers.onUsage?.(frame.usage)
+    }
+    for await (const chunk of response.body) {
+      buffer += decoder.decode(chunk, { stream: true })
+      let index
+      while ((index = buffer.indexOf('\n\n')) >= 0) {
+        dispatch(buffer.slice(0, index))
+        buffer = buffer.slice(index + 2)
+      }
+    }
+    buffer += decoder.decode()
+    if (buffer.trim()) dispatch(buffer)
+  }
+
+  async chat(options) {
+    const modelEntry = options.model && typeof options.model === 'object' ? options.model : undefined
+    const modelId = modelEntry?.id || options.model || options.modelId
+    if (!modelId) throw new Error('Modèle DeepAI manquant.')
+    await this.ensureCheckIn(options.signal).catch(() => {})
+    const endpoint = endpointFor(modelEntry)
+    const body = endpoint === 'responses' ? this.#responsesBody({ ...options, modelId }) :
+      this.#chatBody({ ...options, modelId })
+
+    let text = ''
+    let reasoning = ''
+    let usage
+    let finish = ''
+    const toolCalls = new Map()
+    const handlers = {
+      onText: delta => { text += delta; options.onText?.(delta) },
+      onReasoning: delta => { reasoning += delta; options.onReasoning?.(delta) },
+      onToolCall: tool => {
+        let slot = toolCalls.get(tool.index)
+        if (!slot) { slot = { id: '', name: '', arguments: '' }; toolCalls.set(tool.index, slot) }
+        if (tool.id) slot.id = tool.id
+        if (tool.name) slot.name = tool.name
+        slot.arguments += tool.args
+        options.onToolCall?.(tool)
+      },
+      onFinish: value => { finish = value },
+      onUsage: value => { usage = value; options.onUsage?.(value) }
+    }
+
+    const attempt = async requestBody => {
+      const response = await this.#post(modelEntry, requestBody, options.signal)
+      if (!response.ok) throw await this.#toError(response, 'Requête DeepAI')
+      if (!response.body) throw new Error('Réponse DeepAI vide.')
+      await this.#readSse(response, endpoint, handlers)
+    }
+
+    try {
+      await attempt(body)
+    } catch (error) {
+      if (error.bodyRejected && endpoint === 'chat') {
+        text = ''; reasoning = ''; toolCalls.clear()
+        await attempt(this.#chatFallback(body))
+      } else if (error.laneUnsupported) {
+        const before = this.lane
+        await this.#revalidateLane(options.signal).catch(() => before)
+        if (this.lane === before) throw error
+        text = ''; reasoning = ''; toolCalls.clear()
+        await attempt(body)
+      } else throw error
+    }
+    return { text, reasoning, usage, finish, toolCalls: [...toolCalls.values()] }
+  }
+}
+
+module.exports = {
+  APP_VERSION,
+  DeepAIClient,
+  LANE_VERSION,
+  REASONING_EFFORTS,
+  UpstreamError,
+  defaultEffort,
+  detectMachineFingerprint,
+  endpointFor,
+  effortsForModel,
+  isFreeModel,
+  laneCandidates,
+  machineFingerprint,
+  normalizeModel
+}

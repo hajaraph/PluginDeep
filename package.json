@@ -2,7 +2,7 @@
   "name": "plugin-deep",
   "displayName": "PluginDeep",
   "description": "Chat indépendant pour DeepAI Code dans la barre latérale de VS Code et VSCodium sous Windows. Le panneau communique avec le serveur local de Desktop. Aucun onglet web ne s'ouvre au démarrage.",
-  "version": "0.7.39",
+  "version": "0.7.41",
   "publisher": "plugindeep-local",
   "engines": {
     "vscode": "^1.85.0"
@@ -32,6 +32,11 @@
     "pluginDeep.copy",
     "pluginDeep.browser",
     "pluginDeep.close",
+    "pluginDeep.deepaiLogin",
+    "pluginDeep.deepaiStatus",
+    "pluginDeep.deepaiLogout",
+    "pluginDeep.deepaiOpenDirect",
+    "pluginDeep.deepaiModels",
     "pluginDeep",
     "pluginDeep.chat"
   ],
@@ -125,6 +130,36 @@
         "category": "PluginDeep",
         "title": "%close%",
         "icon": "$(close)"
+      },
+      {
+        "command": "pluginDeep.deepaiLogin",
+        "category": "PluginDeep",
+        "title": "%deepaiLogin%",
+        "icon": "$(sign-in)"
+      },
+      {
+        "command": "pluginDeep.deepaiStatus",
+        "category": "PluginDeep",
+        "title": "%deepaiStatus%",
+        "icon": "$(account)"
+      },
+      {
+        "command": "pluginDeep.deepaiLogout",
+        "category": "PluginDeep",
+        "title": "%deepaiLogout%",
+        "icon": "$(sign-out)"
+      },
+      {
+        "command": "pluginDeep.deepaiOpenDirect",
+        "category": "PluginDeep",
+        "title": "%deepaiOpenDirect%",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "pluginDeep.deepaiModels",
+        "category": "PluginDeep",
+        "title": "%deepaiModels%",
+        "icon": "$(list-unordered)"
       }
     ],
     "menus": {
