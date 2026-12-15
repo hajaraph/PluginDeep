@@ -413,4 +413,3 @@ button.mention:hover span { text-decoration:underline }
 @media(max-height:480px) { #steps ol { max-height:18vh } }
 @media(prefers-reduced-transparency:reduce) { #composer,#picker { background:var(--glass-base); backdrop-filter:none } }
 @media(forced-colors:active) { button, #composer, #picker { border:1px solid ButtonText; backdrop-filter:none } }
-article.tool { opacity:.75; font-size:12px }

@@ -4,7 +4,7 @@ const { randomBytes } = require('node:crypto')
 const { readFileSync } = require('node:fs')
 const { markdownFileLink, renderMarkdown } = require('./markdown')
 const { projectFiles, fileReference, folderReference, resolveFolderMention, resolveMention } = require('./composer')
-const { TOOL_DEFS, TOOL_KIND, executeTool } = require('./tools')
+const { TOOL_DEFS, TOOL_KIND, executeTool, resolveInside } = require('./tools')
 const { formatSelection } = require('./helpers')
 const { DEEPAI_SECRET_KEY, parseAccount, startDeepAISignIn } = require('./deepai-auth')
 const { DeepAIClient, defaultEffort, detectMachineFingerprint, effortsForModel, isFreeModel } = require('./deepai-client')
@@ -212,7 +212,7 @@ function activate(context) {
     return {
       direct: true,
       ready: Boolean(model), loading: false,
-      sending: Boolean(session?.busy), running: Boolean(session?.busy),
+      sending: Boolean(session?.busy), running: Boolean(session?.busy), runId: session?.turnId,
       phase: session?.busy ? 'waiting' : undefined,
       model: model?.name || model?.id, provider: t('DeepAI direct'),
       project: currentFolder() ? basename(currentFolder()) : t('DeepAI direct'),
@@ -309,6 +309,22 @@ function activate(context) {
     post({ state: directState() })
   }
 
+  function stepFor(name, args, root) {
+    const base = { type: 'dynamic_tool', label: name, toolInput: JSON.stringify(args) }
+    const relPath = value => {
+      try { return resolveInside(root, value).rel } catch { return value }
+    }
+    switch (name) {
+      case 'read_file': return { ...base, type: 'read', label: 'Lecture', readPath: relPath(args.path) }
+      case 'search': return { ...base, type: 'file_search', label: 'Recherche', detail: args.query }
+      case 'list_files': return { ...base, type: 'file_search', label: 'Liste des fichiers', detail: args.pattern || args.path }
+      case 'write_file': return { ...base, type: 'file_change', label: 'Écriture', detail: relPath(args.path) }
+      case 'edit_file': return { ...base, type: 'file_change', label: 'Modification', detail: relPath(args.path) }
+      case 'run_command': return { ...base, type: 'command_execution', label: 'Commande', command: args.command, cwd: root }
+      default: return base
+    }
+  }
+
   function agentSystemPrompt() {
     const folder = currentFolder()
     return 'You are PluginDeep, a coding agent inside VS Code. ' +
@@ -361,9 +377,12 @@ function activate(context) {
     post({ sent: true, state: directState(), messages: [userRow] })
     const root = currentFolder()
     const turnId = randomBytes(16).toString('hex')
+    session.turnId = turnId
+    const turnStart = Date.now()
     const apiMessages = [{ role: 'system', content: agentSystemPrompt() }, ...session.history]
     let failure
     let lastRow
+    let toolOrdinal = 0
     try {
       for (let round = 0; round < 12; round++) {
         if (session.abort.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' })
@@ -412,26 +431,43 @@ function activate(context) {
         session.history.push(assistantMessage)
         for (let i = 0; i < calls.length; i++) {
           const call = calls[i]
-          const toolRow = {
-            id: randomBytes(16).toString('hex'), role: 'tool',
-            text: summarizeTool(call.name, call.arguments), sentAt: Date.now()
-          }
-          session.rows.push(toolRow)
-          post({ messages: [toolRow] })
           let args = {}
           try { args = JSON.parse(call.arguments || '{}') } catch { args = {} }
+          const ordinal = toolOrdinal++
+          const step = {
+            id: turnId + ':' + ordinal, runId: turnId, ordinal,
+            ...stepFor(call.name, args, root)
+          }
+          if (step.type === 'file_change' && typeof args.path === 'string') {
+            (session.stepPaths ||= {})[step.id] = step.detail || args.path
+          }
+          post({ activities: [{ ...step, status: 'running' }] })
           let content
+          let status = 'completed'
+          const extra = {}
           if (session.abort.signal.aborted) {
             content = 'Interrompu par l’utilisateur.'
-            toolRow.text += ' — interrompu'
+            status = 'interrupted'
           } else if (!await approveTool(session, call.name, args)) {
             content = 'Refusé par l’utilisateur.'
-            toolRow.text += ' — refusé'
+            status = 'cancelled'
           } else {
             content = await executeTool(call.name, args, root, session.abort.signal)
-            toolRow.text += ' ✓'
+            if (call.name === 'run_command') {
+              const match = content.match(/^\[code (\S+)\]/)
+              if (match && /^\d+$/.test(match[1])) extra.exitCode = Number(match[1])
+              extra.output = content.replace(/^\[code [^\]]*\]\n?/, '')
+              if (extra.exitCode !== 0) status = 'failed'
+            } else if (call.name === 'read_file' && !content.startsWith('Erreur (')) {
+              extra.readOutput = content
+              if (content.startsWith('Erreur (')) status = 'failed'
+            } else {
+              extra.output = content
+              if (content.startsWith('Erreur (')) status = 'failed'
+            }
           }
-          post({ messages: [{ ...toolRow }] })
+          if (extra.output === undefined && extra.readOutput === undefined) extra.output = content
+          post({ activities: [{ ...step, status, ...extra }] })
           const toolMessage = { role: 'tool', tool_call_id: toolCalls[i].id, content }
           apiMessages.push(toolMessage)
           session.history.push(toolMessage)
@@ -466,7 +502,7 @@ function activate(context) {
     session.busy = false
     session.abort = undefined
     if (failure) post({ reset: true, error: failure, state: directState(), messages: session.rows })
-    else post({ state: directState() })
+    else post({ state: directState(), durations: [[turnId, Date.now() - turnStart]] })
   }
 
   async function receive(data) {
@@ -553,6 +589,13 @@ function activate(context) {
           } else await window.showTextDocument(await workspace.openTextDocument({ content: text }))
         }
         return post({ blockDone: data.type, id: data.id, index: data.index })
+      }
+      case 'openStep': {
+        const rel = directSession?.stepPaths?.[data.id]
+        const cwd = currentFolder()
+        const ref = cwd && rel && fileReference(cwd, rel)
+        if (ref) return openReference(ref, Boolean(ref.folder))
+        return post({ error: 'Ce fichier est introuvable ou inaccessible dans ce projet.' })
       }
       case 'commands':
         return post({ request: data.request, catalog: { skills: [], commands: [], tools: [] }, editor: [] })

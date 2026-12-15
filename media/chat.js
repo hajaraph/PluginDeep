@@ -644,7 +644,7 @@ function showRead(pre, path, output) {
 }
 
 function renderStep(row, animate, previousStep) {
-  const { status, label, detail, command, toolInput, cwd, exitCode, readPath: path, readOutput } = row.step
+  const { status, label, detail, command, toolInput, cwd, exitCode, readPath: path, readOutput, output } = row.step
   const expanded = row.querySelector('.activity-details')?.open
   const caption = document.createElement('span')
   caption.className = 'activity-label'
@@ -694,7 +694,8 @@ function renderStep(row, animate, previousStep) {
   row.querySelector('.activity-details')?.remove()
   const extra = [toolInput && t('Arguments') + ':\n' + toolInput,
     cwd && t('Répertoire') + ': ' + cwd,
-    Number.isInteger(exitCode) && t('Code de sortie') + ': ' + exitCode].filter(Boolean).join('\n\n')
+    Number.isInteger(exitCode) && t('Code de sortie') + ': ' + exitCode,
+    output && t('Sortie') + ':\n' + output].filter(Boolean).join('\n\n')
   if (extra) {
     const details = document.createElement('details')
     details.className = 'activity-details'
@@ -752,7 +753,7 @@ function activityRow(step, animate) {
     run.list.insertBefore(row, next || null)
     run.steps.set(id, row)
   }
-  if (row.step && ['type', 'status', 'label', 'detail', 'command', 'toolInput', 'cwd', 'exitCode', 'readOutput', 'deferredRead'].every(key => row.step[key] === step[key])) return
+  if (row.step && ['type', 'status', 'label', 'detail', 'command', 'toolInput', 'cwd', 'exitCode', 'readOutput', 'output', 'deferredRead'].every(key => row.step[key] === step[key])) return
   const previous = row.step
   const live = animate && state.running && runId === state.runId && row === run.list.lastElementChild
   const slide = live && !previous && row.previousElementSibling && toggle.getAttribute('aria-expanded') === 'false'
