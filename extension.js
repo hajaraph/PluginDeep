@@ -236,7 +236,7 @@ function activate(context) {
       selected: model ? { instanceId: 'deepai-direct', model: model.id } : undefined,
       levels, effortId: session?.effortId,
       effort: levels.find(level => level.id === session?.effortId)?.label,
-      modes: DIRECT_MODES, mode: session?.mode || 'approval-required',
+      modes: DIRECT_MODES, mode: session?.mode || pluginSettingsCache?.permissionMode || 'approval-required',
       queue: (session?.pendingQueue || []).map(item => ({
         id: item.id, label: item.text.split('\n')[0].slice(0, 120), editable: true, local: true
       })),
@@ -383,6 +383,23 @@ function activate(context) {
 
   let desktopSettingsPromise
   let desktopSettingsCache
+  const pluginSettingsFile = join(homedir(), '.deepai-code', 'userdata', 'plugin-deep', 'settings.json')
+  let pluginSettingsCache
+  async function loadPluginSettings() {
+    if (pluginSettingsCache) return pluginSettingsCache
+    try {
+      const raw = JSON.parse(await readFile(pluginSettingsFile, 'utf8'))
+      pluginSettingsCache = raw && typeof raw === 'object' ? raw : {}
+    } catch { pluginSettingsCache = {} }
+    return pluginSettingsCache
+  }
+  async function savePluginSettings() {
+    try {
+      await mkdir(join(homedir(), '.deepai-code', 'userdata', 'plugin-deep'), { recursive: true })
+      await writeFile(pluginSettingsFile, JSON.stringify(pluginSettingsCache, null, 2))
+    } catch { /* la persistance ne doit jamais bloquer */ }
+  }
+  void loadPluginSettings()
   function desktopSettings() {
     desktopSettingsPromise ||= loadDesktopSettings()
       .then(settings => { desktopSettingsCache = settings; return settings })
@@ -561,6 +578,10 @@ function activate(context) {
     if (!directSession || (!directSession.pending && !directSession.model)) {
       directSession = { pending: true, models: [], model: undefined, history: [], rows: [], blocks: new Map(), busy: false, pendingQueue: [], taskPaused: false, steerText: undefined }
     }
+    await loadPluginSettings()
+    if (DIRECT_MODES.includes(pluginSettingsCache?.permissionMode)) {
+      directSession.mode = directSession.mode || pluginSettingsCache.permissionMode
+    }
     await commands.executeCommand('pluginDeep.chat.focus')
     disconnect()
     const id = generation
@@ -587,6 +608,10 @@ function activate(context) {
     directSession = {
       models, model, effortId: defaultEffort(model), mode: 'approval-required',
       history: [], rows: [], blocks: new Map(), busy: false, pendingQueue: [], taskPaused: false, steerText: undefined
+    }
+    await loadPluginSettings()
+    if (!directSession.mode && DIRECT_MODES.includes(pluginSettingsCache?.permissionMode)) {
+      directSession.mode = pluginSettingsCache.permissionMode
     }
     await restorePiSession(directSession, currentFolder())
     void ensureMcpTools().catch(() => [])
@@ -655,7 +680,7 @@ function activate(context) {
   async function approveTool(session, name, args) {
     const kind = TOOL_KIND[name] || 'command'
     if (kind === 'read') return true
-    const mode = session.mode || 'approval-required'
+    const mode = session.mode || pluginSettingsCache?.permissionMode || 'approval-required'
     if (mode === 'full-access') return true
     if (kind === 'write' && (mode === 'auto' || mode === 'auto-accept-edits')) return true
     const allow = t('Autoriser')
@@ -951,6 +976,8 @@ function activate(context) {
         const session = directSession
         if (!session?.model || session.busy || !DIRECT_MODES.includes(data.text) || session.mode === data.text) return
         session.mode = data.text
+        pluginSettingsCache = { ...pluginSettingsCache, permissionMode: data.text }
+        void savePluginSettings()
         return post({ state: directState() })
       }
       case 'files': return suggestFiles(data.text, data.request)
@@ -1087,6 +1114,9 @@ function activate(context) {
         session.piMessageIds = []
         session.lastUsageInput = undefined
         session.turnId = undefined
+        if (DIRECT_MODES.includes(pluginSettingsCache?.permissionMode)) {
+          session.mode = pluginSettingsCache.permissionMode
+        }
         return post({ reset: true, state: directState(), messages: session.rows })
       }
       case 'history': {
