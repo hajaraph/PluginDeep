@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
 const {
-  slugForCwd, piSessionsDir, sessionHeader, piEntry,
+  SUMMARY_PREFIX, slugForCwd, piSessionsDir, sessionHeader, piEntry,
   parsePiSession, piUserEntry, piAssistantEntry, piToolResultEntry
 } = require('./pi-history')
 
@@ -71,4 +71,38 @@ test('parse ignore les lignes invalides et les systèmes', () => {
   const parsed = parsePiSession(text)
   assert.deepEqual(parsed.messages, [{ role: 'user', content: 'bonjour' }])
   assert.equal(parsePiSession('rien'), undefined)
+})
+
+test('parse applique l’entrée compaction de pi et suit l’usage', () => {
+  const user1 = piUserEntry(null, 'premier')
+  const assistant1 = piAssistantEntry(user1.id, { text: 'réponse 1', usage: { prompt_tokens: 1234 } })
+  const user2 = piUserEntry(assistant1.id, 'deuxième')
+  const compaction = piEntry('compaction', user2.id, {
+    summary: 'Résumé pi', firstKeptEntryId: user2.id, tokensBefore: 99999
+  })
+  const assistant2 = piAssistantEntry(compaction.id, { text: 'réponse 2', usage: { prompt_tokens: 77 } })
+  const parsed = parsePiSession([
+    sessionHeader('id-9', 'd:\\X'), user1, assistant1, user2, compaction, assistant2
+  ].map(entry => JSON.stringify(entry)).join('\n'))
+  assert.equal(parsed.messages.length, 3)
+  assert.equal(parsed.messages[0].role, 'user')
+  assert.equal(parsed.messages[0].content, SUMMARY_PREFIX + '\nRésumé pi')
+  assert.deepEqual(parsed.messages[1], { role: 'user', content: 'deuxième' })
+  assert.equal(parsed.messages[2].content, 'réponse 2')
+  assert.equal(parsed.lastUsageInput, 77)
+  assert.equal(parsed.messageIds.length, parsed.messages.length)
+  assert.equal(parsed.messageIds[1], user2.id)
+})
+
+test('parse repart du résumé marqué dans l’historique', () => {
+  const user1 = piUserEntry(null, 'vieux contexte')
+  const assistant1 = piAssistantEntry(user1.id, { text: 'ok' })
+  const summary = piUserEntry(assistant1.id, SUMMARY_PREFIX + '\nRésumé local')
+  const assistant2 = piAssistantEntry(summary.id, { text: 'suite' })
+  const parsed = parsePiSession([
+    sessionHeader('id-10', 'd:\\X'), user1, assistant1, summary, assistant2
+  ].map(entry => JSON.stringify(entry)).join('\n'))
+  assert.equal(parsed.messages.length, 2)
+  assert.equal(parsed.messages[0].content, SUMMARY_PREFIX + '\nRésumé local')
+  assert.equal(parsed.messages[1].content, 'suite')
 })

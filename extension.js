@@ -5,12 +5,13 @@ const { readFileSync } = require('node:fs')
 const { markdownFileLink, renderMarkdown } = require('./markdown')
 const { projectFiles, fileReference, folderReference, resolveFolderMention, resolveMention } = require('./composer')
 const { TOOL_DEFS, TOOL_KIND, executeTool, resolveInside } = require('./tools')
-const { appendFile, mkdir, readdir, readFile, writeFile } = require('node:fs/promises')
+const { appendFile, mkdir, readdir, readFile, stat, unlink, writeFile } = require('node:fs/promises')
 const { homedir } = require('node:os')
-const { piHomeDir, piSessionsDir, parsePiSession, sessionHeader, newSessionId, piEntry, piUserEntry, piAssistantEntry, piToolResultEntry } = require('./pi-history')
+const { SUMMARY_PREFIX, piHomeDir, piSessionsDir, parsePiSession, sessionHeader, newSessionId, piEntry, piUserEntry, piAssistantEntry, piToolResultEntry } = require('./pi-history')
 const { formatSelection } = require('./helpers')
 const { DEEPAI_SECRET_KEY, parseAccount, startDeepAISignIn } = require('./deepai-auth')
 const { DeepAIClient, defaultEffort, detectMachineFingerprint, effortsForModel, isFreeModel } = require('./deepai-client')
+const { compactionFor, loadDesktopSettings } = require('./desktop-settings')
 const english = require('./media/en.json')
 const DIRECT_MODES = ['approval-required', 'auto', 'auto-accept-edits', 'full-access']
 
@@ -187,7 +188,11 @@ function activate(context) {
       if (!account) return undefined
     }
     if (!directClient) {
-      directClient = new DeepAIClient()
+      const retry = (await desktopSettings()).pi?.retry || {}
+      directClient = new DeepAIClient({
+        maxRetries: retry.enabled === false ? 0 : (retry.maxRetries || 0),
+        baseDelayMs: retry.baseDelayMs || 1000
+      })
       directClient.setMachine(await detectMachineFingerprint().catch(() => ''))
     }
     directClient.setApiKey(account.apiKey)
@@ -215,7 +220,7 @@ function activate(context) {
     return {
       direct: true,
       ready: Boolean(model), loading: false,
-      sending: Boolean(session?.busy), running: Boolean(session?.busy), runId: session?.turnId,
+      sending: false, running: Boolean(session?.busy), runId: session?.turnId,
       phase: session?.busy ? 'waiting' : undefined,
       model: model?.name || model?.id, provider: t('DeepAI direct'),
       project: currentFolder() ? basename(currentFolder()) : t('DeepAI direct'),
@@ -228,7 +233,14 @@ function activate(context) {
       selected: model ? { instanceId: 'deepai-direct', model: model.id } : undefined,
       levels, effortId: session?.effortId,
       effort: levels.find(level => level.id === session?.effortId)?.label,
-      modes: DIRECT_MODES, mode: session?.mode || 'approval-required', queue: [],
+      modes: DIRECT_MODES, mode: session?.mode || 'approval-required',
+      queue: (session?.pendingQueue || []).map(item => ({
+        id: item.id, label: item.text.split('\n')[0].slice(0, 120), editable: true, local: true
+      })),
+      pauseTarget: session?.busy ? session.turnId : session?.taskPaused ? 'paused' : undefined,
+      taskPaused: Boolean(session?.taskPaused),
+      sendShortcut: desktopSettingsCache?.client.sendShortcut || 'enter',
+      followUpBehavior: desktopSettingsCache?.client.followUpBehavior || 'queue',
       pending: false, submitting: undefined, failure: undefined
     }
   }
@@ -272,6 +284,7 @@ function activate(context) {
   function piAppendEntry(session, entry) {
     if (!session.piFile || !entry) return
     session.piLastId = entry.id
+    if (entry.type === 'message') (session.piMessageIds ||= []).push(entry.id)
     const line = JSON.stringify(entry) + '\n'
     session.piQueue = (session.piQueue || Promise.resolve())
       .then(() => appendFile(session.piFile, line, 'utf8'))
@@ -289,6 +302,7 @@ function activate(context) {
       await writeFile(file, JSON.stringify(sessionHeader(id, root, stamp)) + '\n', 'utf8')
       session.piFile = file
       session.piLastId = undefined
+      session.piMessageIds = []
       piAppendEntry(session, piEntry('model_change', session.piLastId, { provider: 'deepai', modelId: session.model.id }))
       if (session.effortId) {
         piAppendEntry(session, piEntry('thinking_level_change', session.piLastId, { thinkingLevel: session.effortId }))
@@ -301,55 +315,81 @@ function activate(context) {
     return norm(a) === norm(b)
   }
 
+  async function loadPiSessionFile(session, dir, name, cwd) {
+    const parsed = parsePiSession(await readFile(join(dir, name), 'utf8'))
+    if (!parsed || (cwd && !sameCwd(parsed.cwd, cwd))) return false
+    const model = session.models.find(entry => entry.id === parsed.modelId)
+    if (model) session.model = model
+    if (parsed.thinkingLevel &&
+      effortsForModel(session.model).some(effort => effort.id === parsed.thinkingLevel)) {
+      session.effortId = parsed.thinkingLevel
+    }
+    session.history = parsed.messages
+    session.rows = []
+    for (const message of parsed.messages) {
+      if (message.role !== 'user' && message.role !== 'assistant') continue
+      if (!message.content) continue
+      const id = randomBytes(16).toString('hex')
+      session.rows.push({
+        id, role: message.role, text: message.content,
+        markdownHtml: renderMarkdown(message.content, session.blocks, id, false),
+        model: message.role === 'assistant' ? (session.model.name || session.model.id) : undefined
+      })
+    }
+    session.piFile = join(dir, name)
+    session.piLastId = parsed.lastId
+    session.piMessageIds = parsed.messageIds
+    session.lastUsageInput = parsed.lastUsageInput
+    return true
+  }
+
   async function restorePiSession(session, cwd) {
     if (!cwd) return
     try {
       const dir = piSessionsDir(cwd)
       const names = (await readdir(dir)).filter(name => name.endsWith('.jsonl')).sort().reverse()
       for (const name of names.slice(0, 3)) {
-        const parsed = parsePiSession(await readFile(join(dir, name), 'utf8'))
-        if (!parsed || !sameCwd(parsed.cwd, cwd)) continue
-        const model = session.models.find(entry => entry.id === parsed.modelId)
-        if (model) session.model = model
-        if (parsed.thinkingLevel &&
-          effortsForModel(session.model).some(effort => effort.id === parsed.thinkingLevel)) {
-          session.effortId = parsed.thinkingLevel
-        }
-        session.history = parsed.messages
-        session.rows = []
-        for (const message of parsed.messages) {
-          if (message.role !== 'user' && message.role !== 'assistant') continue
-          if (!message.content) continue
-          const id = randomBytes(16).toString('hex')
-          session.rows.push({
-            id, role: message.role, text: message.content,
-            markdownHtml: renderMarkdown(message.content, session.blocks, id, false),
-            model: message.role === 'assistant' ? (session.model.name || session.model.id) : undefined
-          })
-        }
-        session.piFile = join(dir, name)
-        session.piLastId = parsed.lastId
-        return
+        if (await loadPiSessionFile(session, dir, name, cwd)) return
       }
     } catch { /* aucune session pi lisible : on repart de zéro */ }
   }
 
-  let favoriteIdsCache
+  async function listPiSessions(cwd) {
+    if (!cwd) return []
+    const dir = piSessionsDir(cwd)
+    let names = []
+    try { names = (await readdir(dir)).filter(name => name.endsWith('.jsonl')) } catch { return [] }
+    const threads = []
+    for (const name of names) {
+      try {
+        const parsed = parsePiSession(await readFile(join(dir, name), 'utf8'))
+        if (!parsed || !sameCwd(parsed.cwd, cwd)) continue
+        const firstUser = parsed.messages.find(message => message.role === 'user')
+        const file = join(dir, name)
+        threads.push({
+          id: name,
+          title: String(firstUser?.content || '').split('\n')[0].slice(0, 90) || t('Nouvelle conversation'),
+          updatedAt: (await stat(file)).mtime.toISOString(),
+          selected: directSession?.piFile === file,
+          busy: Boolean(directSession?.busy && directSession?.piFile === file)
+        })
+      } catch { /* session illisible ignorée */ }
+    }
+    return threads.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  }
+
+  let desktopSettingsPromise
+  let desktopSettingsCache
+  function desktopSettings() {
+    desktopSettingsPromise ||= loadDesktopSettings()
+      .then(settings => { desktopSettingsCache = settings; return settings })
+      .catch(() => { desktopSettingsCache = { client: {}, pi: {} }; return desktopSettingsCache })
+    return desktopSettingsPromise
+  }
+  void desktopSettings()
+
   async function favoriteModelIds() {
-    if (favoriteIdsCache) return favoriteIdsCache
-    favoriteIdsCache = []
-    try {
-      const settings = JSON.parse(await readFile(
-        join(homedir(), '.deepai-code', 'userdata', 'client-settings.json'), 'utf8'))
-      for (const favorite of settings.favorites || []) {
-        let model = favorite?.model
-        if (typeof model === 'string' && model.startsWith('[')) {
-          try { model = JSON.parse(model).at(-1) } catch { /* favori illisible */ }
-        }
-        if (typeof model === 'string' && model) favoriteIdsCache.push(model.split('/').pop())
-      }
-    } catch { /* réglages Desktop illisibles : ordre par défaut */ }
-    return favoriteIdsCache
+    return (await desktopSettings()).client.favorites || []
   }
 
   function applyFavoriteOrder(models, ids) {
@@ -403,7 +443,7 @@ function activate(context) {
     const clientInstance = await ensureDirectClient()
     if (!clientInstance) return
     if (!directSession || (!directSession.pending && !directSession.model)) {
-      directSession = { pending: true, models: [], model: undefined, history: [], rows: [], blocks: new Map(), busy: false }
+      directSession = { pending: true, models: [], model: undefined, history: [], rows: [], blocks: new Map(), busy: false, pendingQueue: [], taskPaused: false, steerText: undefined }
     }
     await commands.executeCommand('pluginDeep.chat.focus')
     disconnect()
@@ -424,11 +464,13 @@ function activate(context) {
       return post({ connection: 'offline', error: t('Aucun modèle DeepAI reçu.') })
     }
     models = applyFavoriteOrder(models, await favoriteModelIds())
-    const model = models.find(entry => entry.reasoning && isFreeModel(entry)) ||
+    const preferredIds = (await desktopSettings()).client.preferredModelIds || []
+    const preferred = preferredIds.map(id => models.find(entry => entry.id === id)).find(Boolean)
+    const model = preferred || models.find(entry => entry.reasoning && isFreeModel(entry)) ||
       models.find(entry => entry.reasoning) || models[0]
     directSession = {
       models, model, effortId: defaultEffort(model), mode: 'approval-required',
-      history: [], rows: [], blocks: new Map(), busy: false
+      history: [], rows: [], blocks: new Map(), busy: false, pendingQueue: [], taskPaused: false, steerText: undefined
     }
     await restorePiSession(directSession, currentFolder())
     commands.executeCommand('setContext', 'pluginDeep.open', true)
@@ -506,11 +548,61 @@ function activate(context) {
     return answer === allow
   }
 
+  async function maybeCompact(session) {
+    try {
+      const limits = compactionFor((await desktopSettings()).pi, session.model?.id)
+      if (!limits || !session.lastUsageInput || session.lastUsageInput < limits.triggerTokens) return
+      const history = session.history
+      if (history.length < 3) return
+      let estimate = 0
+      let split = history.length
+      for (let i = history.length - 1; i >= 0; i--) {
+        const size = Math.ceil(JSON.stringify(history[i].content ?? '').length / 4) + 4
+        if (estimate + size > limits.keepRecentTokens && i < history.length - 1) break
+        estimate += size
+        split = i
+      }
+      const dropped = history.slice(0, split)
+      const kept = history.slice(split)
+      if (!dropped.length || !kept.length) return
+      const transcript = dropped.map(message =>
+        (message.role === 'tool' ? 'outil' : message.role) + ': ' + String(message.content ?? '')
+      ).join('\n').slice(0, 60000)
+      const result = await directClient.chat({
+        model: session.model, effort: undefined, signal: session.abort?.signal,
+        messages: [{ role: 'user', content: 'Résume en français, de façon compacte mais fidèle (objectifs, décisions, fichiers modifiés, tâches restantes), cette conversation...\n\n' + transcript }]
+      })
+      const summary = String(result?.text || '').trim()
+      if (!summary) return
+      session.history = [{ role: 'user', content: SUMMARY_PREFIX + '\n' + summary }, ...kept]
+      const keptIds = (session.piMessageIds || []).slice(split)
+      if (session.piFile) {
+        const entry = piEntry('compaction', session.piLastId, {
+          summary, firstKeptEntryId: keptIds[0] || null,
+          tokensBefore: session.lastUsageInput, details: { readFiles: [] }, fromHook: false
+        })
+        piAppendEntry(session, entry)
+        session.piMessageIds = [entry.id, ...keptIds]
+      }
+      session.lastUsageInput = undefined
+      const id = randomBytes(16).toString('hex')
+      const note = t('Contexte compacté.') + '\n\n' + summary
+      const row = {
+        id, role: 'assistant', text: note,
+        markdownHtml: renderMarkdown(note, session.blocks, id, false),
+        model: session.model.name || session.model.id
+      }
+      session.rows.push(row)
+      post({ messages: [row] })
+    } catch { /* la compaction ne doit jamais bloquer l'envoi */ }
+  }
+
   async function directSend(text, image) {
     const session = directSession
     if (!session?.model || session.busy || !text || !directClient) return
     if (image) return post({ error: t('Images indisponibles en chat direct pour le moment.') })
     session.busy = true
+    session.taskPaused = false
     session.abort = new AbortController()
     const historyStart = session.history.length
     const rowsStart = session.rows.length
@@ -536,6 +628,7 @@ function activate(context) {
     const turnId = randomBytes(16).toString('hex')
     session.turnId = turnId
     const turnStart = Date.now()
+    await maybeCompact(session)
     const apiMessages = [{ role: 'system', content: agentSystemPrompt() }, ...session.history]
     let failure
     let lastRow
@@ -544,6 +637,20 @@ function activate(context) {
     try {
       for (let round = 0; stepLimit <= 0 || round < stepLimit; round++) {
         if (session.abort.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' })
+        if (session.steerText) {
+          const steer = session.steerText
+          session.steerText = undefined
+          const steerId = randomBytes(16).toString('hex')
+          const steerRow = {
+            id: steerId, role: 'user', text: steer,
+            markdownHtml: renderMarkdown(steer, session.blocks, steerId, false), sentAt: Date.now()
+          }
+          session.rows.push(steerRow)
+          session.history.push({ role: 'user', content: steer })
+          apiMessages.push({ role: 'user', content: steer })
+          if (session.piFile) piAppendEntry(session, piUserEntry(session.piLastId, steer))
+          post({ messages: [steerRow] })
+        }
         const assistantId = randomBytes(16).toString('hex')
         const assistantRow = {
           id: assistantId, role: 'assistant', text: '', markdownHtml: '', streaming: true,
@@ -569,6 +676,7 @@ function activate(context) {
           }
         })
         output = result.text || output
+        session.lastUsageInput = result.usage?.prompt_tokens || session.lastUsageInput
         assistantRow.text = output
         assistantRow.markdownHtml = renderMarkdown(output, session.blocks, assistantId, false)
         assistantRow.streaming = false
@@ -685,6 +793,10 @@ function activate(context) {
     session.abort = undefined
     if (failure) post({ reset: true, error: failure, state: directState(), messages: session.rows })
     else post({ state: directState(), durations: [[turnId, Date.now() - turnStart]] })
+    if (!failure && !session.taskPaused && session.pendingQueue?.length) {
+      const next = session.pendingQueue.shift()
+      return directSend(next.text)
+    }
   }
 
   async function receive(data) {
@@ -783,7 +895,8 @@ function activate(context) {
         const session = directSession
         if (!session) return post({ request: data.request, catalog: { skills: [], commands: [], tools: [] }, editor: [] })
         if (!session.skillsCache) session.skillsCache = await loadSkills(currentFolder()).catch(() => [])
-        const skills = session.skillsCache.map(({ content, ...skill }) => skill)
+        const showSkills = (await desktopSettings()).client.showSkillsInSlashMenu !== false
+        const skills = showSkills ? session.skillsCache.map(({ content, ...skill }) => skill) : []
         return post({ request: data.request, catalog: { skills, commands: [], tools: [] }, editor: [] })
       }
       case 'link': {
@@ -795,12 +908,107 @@ function activate(context) {
         if (!['http', 'https', 'mailto'].includes(target.scheme)) return
         return env.openExternal(target)
       }
-      case 'pause':
-        return directSession?.abort?.abort()
+      case 'stop': {
+        const session = directSession
+        if (!session) return
+        session.pendingQueue = []
+        session.steerText = undefined
+        session.taskPaused = false
+        session.abort?.abort()
+        return post({ state: directState() })
+      }
+      case 'pause': {
+        const session = directSession
+        if (!session) return
+        if (data.resume) {
+          session.taskPaused = false
+          const next = session.pendingQueue?.shift()
+          if (next) return directSend(next.text)
+          return post({ state: directState() })
+        }
+        if (session.busy) {
+          session.taskPaused = true
+          session.abort?.abort()
+        }
+        return
+      }
+      case 'queueAction': {
+        const session = directSession
+        if (!session) return
+        session.pendingQueue ||= []
+        const index = session.pendingQueue.findIndex(item => item.id === data.id)
+        if (index < 0) return post({ state: directState() })
+        const [item] = session.pendingQueue.splice(index, 1)
+        if (data.action === 'cancel') return post({ state: directState() })
+        if (data.action === 'edit') {
+          post({ queueDraft: { text: item.text, mentions: [] }, state: directState() })
+          return
+        }
+        if (data.action === 'steer') {
+          if (session.busy) {
+            session.steerText = session.steerText ? session.steerText + '\n' + item.text : item.text
+            return post({ state: directState() })
+          }
+          return directSend(item.text)
+        }
+        if (data.action === 'release') return directSend(item.text)
+        return post({ state: directState() })
+      }
+      case 'history': {
+        const threads = await listPiSessions(currentFolder())
+        return post({ history: threads, fromClock: true })
+      }
+      case 'selectThread': {
+        const session = directSession
+        const cwd = currentFolder()
+        if (!session || !cwd || typeof data.text !== 'string' || !/^[\w.-]+\.jsonl$/.test(data.text)) return
+        if (session.busy) session.abort?.abort()
+        session.pendingQueue = []
+        session.steerText = undefined
+        session.taskPaused = false
+        session.history = []
+        session.rows = []
+        session.blocks = new Map()
+        session.piFile = undefined
+        session.piLastId = undefined
+        await loadPiSessionFile(session, piSessionsDir(cwd), data.text, cwd).catch(() => false)
+        return post({ reset: true, state: directState(), messages: session.rows })
+      }
+      case 'confirmDelete': {
+        const session = directSession
+        const cwd = currentFolder()
+        if (!cwd || typeof data.text !== 'string' || !/^[\w.-]+\.jsonl$/.test(data.text)) return
+        const file = join(piSessionsDir(cwd), data.text)
+        try { await unlink(file) } catch { return }
+        if (session?.piFile === file) {
+          if (session.busy) session.abort?.abort()
+          session.pendingQueue = []
+          session.steerText = undefined
+          session.taskPaused = false
+          session.history = []
+          session.rows = []
+          session.blocks = new Map()
+          session.piFile = undefined
+          session.piLastId = undefined
+          return post({ reset: true, state: directState(), messages: session.rows })
+        }
+        return post({ state: directState() })
+      }
       case 'send': case 'queue': case 'steer': {
         if (!directSession || typeof data.text !== 'string') return
         if (data.text.length > 100000) return post({ error: 'Le message dépasse 100 000 caractères.' })
-        return directSend(data.text.trim(), data.image)
+        const text = data.text.trim()
+        if (!text) return
+        if (directSession.busy) {
+          if (data.type === 'steer') {
+            directSession.steerText = directSession.steerText ? directSession.steerText + '\n' + text : text
+            return post({ state: directState() })
+          }
+          directSession.pendingQueue ||= []
+          directSession.pendingQueue.push({ id: randomBytes(16).toString('hex'), text })
+          return post({ state: directState() })
+        }
+        return directSend(text, data.image)
       }
     }
   }

@@ -225,6 +225,8 @@ class DeepAIClient {
     this.fetchImpl = options.fetch || fetch
     this.env = options.env || process.env
     this.lane = options.lane || LANE_VERSION
+    this.maxRetries = options.maxRetries || 0
+    this.baseDelayMs = options.baseDelayMs || 1000
     this.apiKey = ''
     this.machine = options.machine || ''
     this.instance = randomBytes(16).toString('hex')
@@ -542,10 +544,12 @@ class DeepAIClient {
     let usage
     let finish = ''
     const toolCalls = new Map()
+    let streamed = false
     const handlers = {
-      onText: delta => { text += delta; options.onText?.(delta) },
-      onReasoning: delta => { reasoning += delta; options.onReasoning?.(delta) },
+      onText: delta => { streamed = true; text += delta; options.onText?.(delta) },
+      onReasoning: delta => { streamed = true; reasoning += delta; options.onReasoning?.(delta) },
       onToolCall: tool => {
+        streamed = true
         let slot = toolCalls.get(tool.index)
         if (!slot) { slot = { id: '', name: '', arguments: '' }; toolCalls.set(tool.index, slot) }
         if (tool.id) slot.id = tool.id
@@ -564,19 +568,40 @@ class DeepAIClient {
       await this.#readSse(response, endpoint, handlers)
     }
 
-    try {
-      await attempt(body)
-    } catch (error) {
-      if (error.bodyRejected && endpoint === 'chat') {
-        text = ''; reasoning = ''; toolCalls.clear()
-        await attempt(this.#chatFallback(body))
-      } else if (error.laneUnsupported) {
-        const before = this.lane
-        await this.#revalidateLane(options.signal).catch(() => before)
-        if (this.lane === before) throw error
-        text = ''; reasoning = ''; toolCalls.clear()
+    const retryable = error => !streamed && !options.signal?.aborted && (
+      error?.status === 429 || (error?.status >= 500 && error?.status < 600) ||
+      error?.name === 'TypeError' || error?.code === 'ECONNRESET' || error?.code === 'ETIMEDOUT'
+    )
+    let retries = 0
+    for (;;) {
+      try {
         await attempt(body)
-      } else throw error
+        break
+      } catch (error) {
+        if (error.bodyRejected && endpoint === 'chat') {
+          text = ''; reasoning = ''; toolCalls.clear(); streamed = false
+          await attempt(this.#chatFallback(body))
+          break
+        }
+        if (error.laneUnsupported) {
+          const before = this.lane
+          await this.#revalidateLane(options.signal).catch(() => before)
+          if (this.lane === before) throw error
+          text = ''; reasoning = ''; toolCalls.clear(); streamed = false
+          await attempt(body)
+          break
+        }
+        if (!retryable(error) || retries >= (this.maxRetries || 0)) throw error
+        retries++
+        text = ''; reasoning = ''; toolCalls.clear(); usage = undefined; finish = ''
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(resolve, Math.min(this.baseDelayMs * 2 ** (retries - 1), 30000))
+          options.signal?.addEventListener('abort', () => {
+            clearTimeout(timer)
+            reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+          }, { once: true })
+        })
+      }
     }
     return { text, reasoning, usage, finish, toolCalls: [...toolCalls.values()] }
   }

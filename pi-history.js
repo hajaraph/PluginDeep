@@ -6,6 +6,8 @@ const { join } = require('node:path')
 // ~/.deepai-code/userdata/deepai/pi/deepai/sessions/<slug-du-cwd>/<ts>_<uuid>.jsonl
 // au format JSONL pi v3 (en-tête session, model_change, thinking_level_change, messages).
 
+const SUMMARY_PREFIX = '[Résumé de la conversation précédente]'
+
 function slugForCwd(cwd) {
   return '--' + String(cwd).replace(/[^a-zA-Z0-9]/g, '-') + '--'
 }
@@ -46,7 +48,9 @@ function parsePiSession(text) {
   let modelId
   let thinkingLevel
   let lastId
+  let lastUsageInput
   const messages = []
+  const messageIds = []
   for (const line of String(text).split(/\r?\n/)) {
     if (!line.trim()) continue
     let entry
@@ -55,11 +59,26 @@ function parsePiSession(text) {
     if (entry.type === 'session') { header = entry; continue }
     if (entry.type === 'model_change') { modelId = entry.modelId; continue }
     if (entry.type === 'thinking_level_change') { thinkingLevel = entry.thinkingLevel; continue }
+    if (entry.type === 'compaction') {
+      if (typeof entry.summary === 'string' && entry.summary) {
+        const at = entry.firstKeptEntryId ? messageIds.indexOf(entry.firstKeptEntryId) : -1
+        const keptIds = at >= 0 ? messageIds.slice(at) : []
+        const kept = at >= 0 ? messages.slice(at) : []
+        messages.length = 0
+        messageIds.length = 0
+        messages.push({ role: 'user', content: SUMMARY_PREFIX + '\n' + entry.summary }, ...kept)
+        messageIds.push(entry.id, ...keptIds)
+      }
+      continue
+    }
     if (entry.type !== 'message') continue
     const message = entry.message || {}
     if (message.role === 'user') {
       const content = contentText(message.content)
-      if (content) messages.push({ role: 'user', content })
+      if (!content) continue
+      if (content.startsWith(SUMMARY_PREFIX)) { messages.length = 0; messageIds.length = 0 }
+      messages.push({ role: 'user', content })
+      messageIds.push(entry.id)
     } else if (message.role === 'assistant') {
       let content = ''
       let reasoning = ''
@@ -78,16 +97,19 @@ function parsePiSession(text) {
         }
       }
       if (!content && !toolCalls.length) continue
+      if (message.usage?.input) lastUsageInput = message.usage.input
       const parsed = { role: 'assistant', content }
       if (reasoning) parsed.reasoning_content = reasoning
       if (toolCalls.length) parsed.tool_calls = toolCalls
       messages.push(parsed)
+      messageIds.push(entry.id)
     } else if (message.role === 'toolResult') {
       messages.push({ role: 'tool', tool_call_id: message.toolCallId, content: contentText(message.content) })
+      messageIds.push(entry.id)
     }
   }
   if (!header) return undefined
-  return { id: header.id, cwd: header.cwd, modelId, thinkingLevel, lastId, messages }
+  return { id: header.id, cwd: header.cwd, modelId, thinkingLevel, lastId, messages, messageIds, lastUsageInput }
 }
 
 function piUserEntry(parentId, text) {
@@ -138,6 +160,6 @@ function piToolResultEntry(parentId, toolCallId, toolName, text, isError, durati
 }
 
 module.exports = {
-  slugForCwd, piHomeDir, piSessionsDir, newSessionId, newEntryId,
+  SUMMARY_PREFIX, slugForCwd, piHomeDir, piSessionsDir, newSessionId, newEntryId,
   sessionHeader, piEntry, parsePiSession, piUserEntry, piAssistantEntry, piToolResultEntry
 }

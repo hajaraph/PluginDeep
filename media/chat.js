@@ -18,7 +18,6 @@ const modes = {
 }
 const post = (type, text) => vscode.postMessage({ type, text })
 let state = {}, connection = 'connecting', attachment, issue, account, directUser, explanation = false
-let clock, lastEventAt, silent = false
 const durations = new Map()
 let translations = {}
 const t = text => Object.hasOwn(translations, text) ? translations[text] : text
@@ -46,7 +45,6 @@ function notice(text, label, action) {
   $('#action').hidden = !label
   $('#action').textContent = t(label) || ''
   $('#action').onclick = () => {
-    if (action === 'refresh') return post('refresh', state.runId)
     if (action === 'resume') {
       if (!input.textContent) input.textContent = lastPrompt
       input.focus()
@@ -64,39 +62,15 @@ function duration(ms) {
     .filter(part => !part.startsWith('0')).join(' ')
 }
 
-function tick() {
-  const now = Date.now()
-  const waiting = now - lastEventAt >= 45000
-  if (silent !== waiting) {
-    silent = waiting
-    update()
-  }
-}
-
-function updateClock(data) {
-  if (!state.running) {
-    clearInterval(clock)
-    clock = lastEventAt = undefined
-    silent = false
-    return
-  }
-  const run = state.runId
-  if (!clock || activity.dataset.run !== String(run)) {
-    activity.dataset.run = run
-    toggle.setAttribute('aria-expanded', 'false')
-    lastEventAt = Date.parse(state.startedAt) || Date.now()
-    clock ??= setInterval(tick, 1000)
-  }
-  for (const events of [data.activities, data.messages]) {
-    for (const event of events || []) {
-      if (event.runId === run) lastEventAt = Math.max(lastEventAt, Date.parse(event.updatedAt) || Date.now())
-    }
-  }
-  tick()
+function updateClock() {
+  if (!state.running || activity.dataset.run === String(state.runId)) return
+  activity.dataset.run = state.runId
+  toggle.setAttribute('aria-expanded', 'false')
 }
 
 const queueMenu = $('#queue-menu')
 let queueing = vscode.getState()?.queueing !== false
+let queueingTouched = vscode.getState()?.queueing !== undefined
 let canSend = {}
 let queueButton, queueKey
 
@@ -106,6 +80,7 @@ function queueToggleLabel() {
 
 function toggleQueueing() {
   queueing = !queueing
+  queueingTouched = true
   vscode.setState({ ...vscode.getState(), queueing })
   queueMenu.hidePopover()
   update()
@@ -171,6 +146,7 @@ function renderQueue() {
 
 function update() {
   const online = connection === 'online'
+  if (!queueingTouched && state.followUpBehavior) queueing = state.followUpBehavior !== 'steer'
   const directButton = $('#deepaiDirect')
   directButton.classList.toggle('ready', Boolean(directUser))
   directButton.title = t(directUser ? 'Ouvrir le chat DeepAI direct' : 'Se connecter directement à DeepAI')
@@ -209,14 +185,23 @@ function update() {
   $('#image').title = [t('Retirer l’image'), state.imageHint].filter(Boolean).join('\n')
   const locked = !online || !state.ready || state.sending
   const empty = Boolean(reader) || (!input.textContent.trim() && $('#image').hidden)
-  $('#send').hidden = state.running || (!pause.hidden && empty)
+  $('#send').hidden = !state.running && !pause.hidden && empty
   const followUp = state.running && state.runId && !locked && !empty
   canSend = {
     send: !state.running && !locked && !empty && state.model && state.project && !state.unavailable,
     queue: followUp && queueing && state.model && !state.unavailable,
     steer: followUp && state.phase !== 'queued'
   }
-  $('#send').disabled = !canSend.send
+  $('#send').disabled = state.running ? false : !canSend.send
+  const sendMode = state.running ? 'stop' : 'send'
+  if ($('#send').dataset.mode !== sendMode) {
+    $('#send').dataset.mode = sendMode
+    $('#send').innerHTML = sendMode === 'stop'
+      ? '<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>'
+      : '<svg viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>'
+    $('#send').title = t(sendMode === 'stop' ? 'Arrêter' : 'Envoyer (Entrée)')
+    $('#send').setAttribute('aria-label', t(sendMode === 'stop' ? 'Arrêter' : 'Envoyer'))
+  }
   input.setAttribute('aria-keyshortcuts', state.running && queueing ? 'Enter Control+Enter Meta+Enter' : 'Enter')
   $('#project').disabled = !online || state.sending
   $('#model').disabled = $('#thinking').disabled = locked
@@ -244,7 +229,6 @@ function update() {
   else if (state.approval) notice(t(state.approval) + t(' en attente de votre accord.'), 'Examiner', 'review')
   else if (state.pending) notice('Une demande attend votre validation.', 'Examiner dans DeepAI', 'official')
   else if (state.submitting && !state.running) notice(state.submitting)
-  else if (state.running && silent) notice('Aucune activité reçue depuis au moins 45 s. La tâche reste en cours.', 'Actualiser le fil', 'refresh')
   else if (state.failure) {
     const resume = state.failed && !state.unavailable && lastPrompt && !input.textContent
     notice(state.failure, resume ? 'Reprendre le message' : 'Vérifier dans DeepAI', resume ? 'resume' : 'official')
@@ -1221,7 +1205,7 @@ for (const [id, render] of [['model', modelMenu], ['thinking', thinkingMenu], ['
   }
 }
 document.addEventListener('pointerdown', e => {
-  if (!historyPanel.hidden && !historyPanel.contains(e.target) && e.target !== $('#title')) closeHistory()
+  if (!historyPanel.hidden && !historyPanel.contains(e.target) && !$('#historyButton').contains(e.target)) closeHistory()
   if (!picker.contains(e.target) && !menu?.button?.contains(e.target)) closeMenu()
 })
 picker.addEventListener('focusout', event => {
@@ -1437,6 +1421,7 @@ function send(type) {
 }
 $('#project').onclick = () => post('project')
 $('#deepaiDirect').onclick = () => post(directUser ? 'deepaiOpenDirect' : 'deepaiLogin')
+$('#historyButton').onclick = () => post('history')
 $('#file').onclick = () => { attachment = undefined; update(); input.focus() }
 $('#image').onclick = () => { clearImage(); issue = ''; update(); input.focus() }
 $('#explain').onclick = () => { explanation = true; post('attach') }
@@ -1445,7 +1430,7 @@ $('#explore').onclick = () => {
   input.focus()
   update()
 }
-$('#send').onclick = () => send('send')
+$('#send').onclick = () => state.running ? post('stop') : send('send')
 $('#stop').onclick = event => vscode.postMessage({ type: 'pause', target: state.pauseTarget, resume: event.currentTarget.dataset.resume === 'true' })
 input.onbeforeinput = event => {
   if (state.sending) event.preventDefault()
@@ -1456,10 +1441,13 @@ input.oninput = event => {
   complete()
 }
 input.onkeydown = event => {
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && !event.defaultPrevented) {
-    event.preventDefault()
-    send(state.running ? (!queueing || event.ctrlKey || event.metaKey ? 'steer' : 'queue') : 'send')
-  }
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.defaultPrevented) return
+  const shortcut = String(state.sendShortcut || 'enter').toLowerCase()
+  const modOk = shortcut.includes('ctrl') ? (event.ctrlKey || event.metaKey)
+    : shortcut.includes('cmd') || shortcut.includes('meta') ? event.metaKey : true
+  if (!modOk) return
+  event.preventDefault()
+  send(state.running ? (!queueing || event.ctrlKey || event.metaKey ? 'steer' : 'queue') : 'send')
 }
 update()
 post('ready')

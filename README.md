@@ -51,7 +51,7 @@ The **DeepAI direct** button in the panel header signs you in to DeepAI in your 
 - The reflection animates each active tool and stays on the last line while waiting for the response. Expand a finished read (`Read` or `read_file`) to see the text returned by DeepAI, within the limit of 65,536 characters. If the result is missing from the history, the plugin asks DeepAI for it without re-reading the file from disk. If the result remains unavailable, the arguments remain displayed.
 - The **shield** and `/permissions` open the permissions. If Desktop defines **Full access** by default and the provider supports it, new threads authorize commands, file modifications, and network access without individual validation. To restore validation, choose **Ask**. Existing threads keep their settings.
 - When the provider awaits your agreement, click **Review**. Check the request in the editor window before choosing **Allow once** or **Deny**. For other requests, the panel proposes the official client.
-- The duration appears above the final response once the task is finished. Expand **In progress** to see the active status. The reflection switches from **Tools** to **Waiting** when the last tool finishes and the response is awaited. After 45 seconds without received activity, **Refresh thread** re-reads the messages without interrupting or restarting the work. After an interruption, **Resume message** fills the draft.
+- The duration appears above the final response once the task is finished. Expand **In progress** to see the active status. The reflection switches from **Tools** to **Waiting** when the last tool finishes and the response is awaited. After an interruption, **Resume message** fills the draft.
 
 ## Connection and Privacy
 
