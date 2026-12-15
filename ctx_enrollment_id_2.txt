@@ -1,0 +1,121 @@
+!reply.ok) {
+			const error = value;
+			const code = typeof error?.code === "string" && /^[a-z_]{1,64}$/.test(error.code) ? error.code : "request_failed";
+			const seconds = Number(reply.headers.get("Retry-After") ?? error?.retry_after_seconds ?? 0);
+			const retryAfterMs = Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 300) * 1e3 : 0;
+			throw new ControlError(reply.status, reply.status === 401 ? "Device authorization expired or revoked" : `Connection service returned ${reply.status} (${code})`, code, retryAfterMs);
+		}
+		return value;
+	}
+	async enroll(label, kind, signal) {
+		const result = await this.call("enroll", {
+			label,
+			kind,
+			...publicIdentity(this.identity)
+		}, void 0, signal);
+		if (typeof result?.enrollment_id !== "string" || typeof result.device_secret !== "string" || typeof result.user_code !== "string" || result.verification_uri !== "https://deepai.org/deepai_code/connect/approve/" || !Number.isInteger(result.expires_in) || result.expires_in < 1 || result.expires_in > 600 || result.interval !== 5) throw new Error("Invalid device enrollment response");
+		return result;
+	}
+	async poll(receipt, signal) {
+		const value = await this.call("poll", {
+			enrollment_id: receipt.enrollment_id,
+			device_secret: receipt.device_secret
+		}, void 0, signal);
+		if (value?.status === "approved" && typeof value.device_id === "string" && /^[0-9a-f-]{36}$/.test(value.device_id)) return {
+			status: "approved",
+			registration: {
+				deviceId: value.device_id,
+				generation: 1
+			}
+		};
+		if (value && [
+			"pending",
+			"denied",
+			"revoked",
+			"expired"
+		].includes(String(value.status))) return { status: value.status };
+		throw new Error("Invalid enrollment state");
+	}
+}, TypeId$44, BigDecimalProto, isBigDecimal, make$101, makeNormalized, bigint0, bigint1, bigint10, zero, normalize$4, MAX_COMPARISON_SCALE_ALIGNMENT, comparisonPowersOfTen, compareBigInt, compareMagnitude, compare, sign$2, format$1, toExponential, isZero;
+var init_BigDecimal = __esmMin((() => {
+	init_Equal();
+	init_Hash();
+	init_Inspectable();
+	init_Order();
+	init_Pipeable();
+	init_Predicate();
+	TypeId$44 = "~effect/BigDecimal";
+	BigDecimalProto = {
+		[TypeId$44]: TypeId$44,
+		[symbol$3]() {
+			const normalized = normalize$4(this);
+			return combine$1(string$3(String(normalized.value)), number$1(normalized.scale));
+		},
+		[symbol$2](that) {
+			return isBigDecimal(that) && compare(this, that) === 0;
+		},
+		toString() {
+			return `BigDecimal(${format$1(this)})`;
+		},
+		toJSON() {
+			return {
+				_id: "BigDecimal",
+				value: String(this.value),
+				scale: this.scale
+			};
+		},
+		[NodeInspectSymbol]() {
+			return this.toJSON();
+		},
+		pipe() {
+			return pipeArguments(this, arguments);
+		}
+	};
+	isBigDecimal = (u) => hasProperty(u, TypeId$44);
+	make$101 = (value, scale) => {
+		if (!Number.isSafeInteger(scale)) throw new RangeError(`Scale must be a safe integer, got ${scale}`);
+		const o = Object.create(BigDecimalProto);
+		o.value = value;
+		o.scale = scale;
+		return o;
+	};
+	makeNormalized = (value, scale) => {
+		const o = make$101(value, scale);
+		o.normalized = o;
+		return o;
+	};
+	bigint0 = /*#__PURE__*/ BigInt(0);
+	bigint1 = /*#__PURE__*/ BigInt(1);
+	bigint10 = /*#__PURE__*/ BigInt(10);
+	zero = /*#__PURE__*/ makeNormalized(bigint0, 0);
+	normalize$4 = (self) => {
+		if (self.normalized === void 0) {
+			if (self.value === bigint0) self.normalized = zero;
+			else {
+				const digits = `${self.value}`;
+				let end = digits.length;
+				while (digits[end - 1] === "0") end--;
+				self.normalized = makeNormalized(BigInt(digits.slice(0, end)), self.scale - (digits.length - end));
+			}
+		}
+		return self.normalized;
+	};
+	MAX_COMPARISON_SCALE_ALIGNMENT = 100;
+	comparisonPowersOfTen = [bigint1];
+	compareBigInt = (self, that) => self === that ? 0 : self < that ? -1 : 1;
+	compareMagnitude = (self, that) => {
+		const selfDigits = `${self.value < bigint0 ? -self.value : self.value}`;
+		const thatDigits = `${that.value < bigint0 ? -that.value : that.value}`;
+		const exponentDifference = BigInt(selfDigits.length - thatDigits.length) - BigInt(self.scale) + BigInt(that.scale);
+		if (exponentDifference !== bigint0) return exponentDifference < bigint0 ? -1 : 1;
+		const length = Math.max(selfDigits.length, thatDigits.length);
+		return String$6(selfDigits.padEnd(length, "0"), thatDigits.padEnd(length, "0"));
+	};
+	compare = (self, that) => {
+		if (self.scale === that.scale) return compareBigInt(self.value, that.value);
+		const selfSign = sign$2(self);
+		const thatSign = sign$2(that);
+		if (selfSign !== thatSign) return selfSign < thatSign ? -1 : 1;
+		if (selfSign === 0) return 0;
+		const scaleDifference = self.scale - that.scale;
+		const absoluteScaleDifferen

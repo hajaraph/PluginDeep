@@ -1,0 +1,2235 @@
+
+===== main.cjs :: createIdentity =====
+--- hit #1 at 366562 ---
+UT_MS,
+				...tls ? {
+					connect: tls,
+					proxyTls: tls,
+					requestTls: tls
+				} : {}
+			}) : tls ? new Agent({
+				connectTimeout: CONNECT_TIMEOUT_MS,
+				connect: tls
+			}) : getGlobalDispatcher();
+			dispatcher = new Dispatcher1Wrapper(idleTimeout === void 0 ? base : base.compose((dispatch) => (requestOptions, handler) => dispatch({
+				...requestOptions,
+				headersTimeout: idleTimeout,
+				bodyTimeout: idleTimeout
+			}, handler)));
+			if (useProxy) {
+				if (strictTls) proxiedStrict = dispatcher;
+				else proxied = dispatcher;
+			} else if (strictTls) directStrict = dispatcher;
+			else direct = dispatcher;
+		}
+		const requestInit = {
+			...init,
+			dispatcher
+		};
+		return fetch(input, requestInit);
+	};
+}
+const fetchDeepAI = makeDeepAIFetch();
+//#endregion
+//#region ../../packages/shared/src/managed/identity.ts
+/** Node-only identity used by the host and Electron main process, never a renderer. */
+function publicRaw(privateKey, type) {
+	const key = (0, node_crypto$1.createPrivateKey)(privateKey);
+	if (key.asymmetricKeyType !== type) throw new Error("Unexpected device key type");
+	const jwk = (0, node_crypto$1.createPublicKey)(key).export({ format: "jwk" });
+	if (!jwk.x) throw new Error("Missing device public key");
+	return Buffer.from(jwk.x, "base64url").toString("base64");
+}
+function publicIdentity(identity) {
+	return {
+		signing_key: publicRaw(identity.signingPrivateKey, "ed25519"),
+		exchange_key: publicRaw(identity.exchangePrivateKey, "x25519")
+	};
+}
+function createIdentity() {
+	const signing = (0, node_crypto$1.generateKeyPairSync)("ed25519");
+	const exchange = (0, node_crypto$1.generateKeyPairSync)("x25519");
+	return {
+		version: 1,
+		signingPrivateKey: signing.privateKey.export({
+			format: "pem",
+			type: "pkcs8"
+		}).toString(),
+		exchangePrivateKey: exchange.privateKey.export({
+			format: "pem",
+			type: "pkcs8"
+		}).toString()
+	};
+}
+function decodeIdentity(raw) {
+	const value = JSON.parse(raw);
+	if (value?.version !== 1 || typeof value.signingPrivateKey !== "string" || typeof value.exchangePrivateKey !== "string") throw new Error("Invalid device identity; restore the identity or explicitly enroll a new device");
+	publicIdentity(value);
+	return value;
+}
+async function publishIdentity(path, contents, replace) {
+	await (0, node_fs_promises.mkdir)((0, node_path.dirname)(path), {
+		recursive: true,
+		mode: 448
+	});
+	const temporary = (0, node_path.join)((0, node_path.dirname)(path), `.identity-${(0, node_crypto$1.randomBytes)(16).toString("hex")}`);
+	const file = await (0, node_fs_promises.open)(temporary, "wx", 384);
+	try {
+		try {
+			await file.writeFile(contents);
+			await file.sync();
+		} finally {
+			await file.close();
+		}
+		if (replace) for (let attempt = 0;; attempt++) try {
+			await (0, node_fs_promises.rename)(temporary, path);
+			break;
+		} catch (error) {
+			if (process.platform !== "win32" || attempt >= 5 || ![
+				"EPERM",
+				"EACCES",
+				"EBUSY"
+			].includes(error.code ?? "")) throw error;
+			await (0, node_timers_promises.setTimeout)(25 * 2 ** attempt);
+		}
+		else try {
+			await (0, node_fs_promises.link)(temporary, path);
+		} catch (error) {
+			if (error.code !== "EEXIST") throw error;
+		}
+		if (process.platform !== "win32") {
+			const directory = await (0, node_fs_promises.open)((0, node_path.dirname)(path), "r");
+			try {
+				await directory.sync();
+			} finally {
+				await directory.close();
+			}
+		}
+	} finally {
+		await (0, node_fs_promises.unlink)(temporary).catch((error) => {
+			if (error.code !== "ENOENT") throw error;
+		});
+	}
+}
+/** Concurrent first starts converge. Protected desktop files never fall back to
+* plaintext or generate replacement keys when platform decryption fails. */
+async function loadOrCreateIdentity(path, protection) {
+	const encode = async (identity) => {
+		const plaintext = JSON.stringify(identity);
+		return protection ? JSON.stringify({
+			version: 1,
+			protection: "platform",
+			ciphertext: await protection.encrypt(plaintext)
+		}) : plaintext;
+	};
+	let raw;
+	try {
+		raw = await (0, node_fs_promises.readFile)(path, "utf8");
+	} catch (error) {
+		if (error.code !== "ENOENT") throw error;
+		await publishIdentity(path, await encode(createIdentity()), false);
+		raw = await (0, node_fs_promises.readFile)(path, "utf8");
+	}
+	const value = JSON.parse(raw);
+	if (value?.protection !== void 0) {
+		if (value.version !== 1 || value.protection !== "platform" || typeof value.ciphertext !== "string" || !protection) throw new Error("Device identity requires supported platform secure storage");
+		return decodeIdentity(await protection.decrypt(value.ciphertext));
+	}
+	const identity = decodeIdentity(raw);
+	if (protection) await publishIdentity(path, await encode(identity), true);
+	return identity;
+}
+/** Explicit unlink gives the next enrollment a new identity; revoked keys stay revoked. */
+async function replaceIdentity(path, protection) {
+	const identity = createIdentity();
+	await publishIdentity(path, JSON.stringify({
+		version: 1,
+		protection: "platform",
+		ciphertext: await protection.encrypt(JSON.stringify(identity))
+	}), true);
+	return identity;
+}
+function requestProof(input) {
+	if (!/^\/[^\r\n#]*$/.test(input.target) || !/^[A-Z]+$/.test(input.method)) throw new Error("Invalid signed request target");
+	if (!Number.isSafeInteger(input.generation) || input.generation < 1) throw new Error("Invalid device generation");
+	const timestamp = String(Math.floor((input.now ?? Date.now()) / 1e3));
+	const nonce = input.nonce ?? (0, node_crypto$1.randomByte
+total occurrences: 3
+
+===== main.cjs :: async enroll =====
+--- hit #1 at 374819 ---
+reader.releaseLock();
+		}
+		let value;
+		try {
+			value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+		} catch {
+			throw new ControlError(reply.status >= 400 ? reply.status : 502, "Invalid connection service response");
+		}
+		if (!reply.ok) {
+			const error = value;
+			const code = typeof error?.code === "string" && /^[a-z_]{1,64}$/.test(error.code) ? error.code : "request_failed";
+			const seconds = Number(reply.headers.get("Retry-After") ?? error?.retry_after_seconds ?? 0);
+			const retryAfterMs = Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 300) * 1e3 : 0;
+			throw new ControlError(reply.status, reply.status === 401 ? "Device authorization expired or revoked" : `Connection service returned ${reply.status} (${code})`, code, retryAfterMs);
+		}
+		return value;
+	}
+	async enroll(label, kind, signal) {
+		const result = await this.call("enroll", {
+			label,
+			kind,
+			...publicIdentity(this.identity)
+		}, void 0, signal);
+		if (typeof result?.enrollment_id !== "string" || typeof result.device_secret !== "string" || typeof result.user_code !== "string" || result.verification_uri !== "https://deepai.org/deepai_code/connect/approve/" || !Number.isInteger(result.expires_in) || result.expires_in < 1 || result.expires_in > 600 || result.interval !== 5) throw new Error("Invalid device enrollment response");
+		return result;
+	}
+	async poll(receipt, signal) {
+		const value = await this.call("poll", {
+			enrollment_id: receipt.enrollment_id,
+			device_secret: receipt.device_secret
+		}, void 0, signal);
+		if (value?.status === "approved" && typeof value.device_id === "string" && /^[0-9a-f-]{36}$/.test(value.device_id)) return {
+			status: "approved",
+			registration: {
+				deviceId: value.device_id,
+				generation: 1
+			}
+		};
+		if (value && [
+			"pending",
+			"denied",
+			"revoked",
+			"expired"
+		].includes(String(value.status))) return { status: value.status };
+		throw new Error("Invalid enrollment state");
+	}
+}, TypeId$44, BigDecimalProto, isBigDecimal, make$101, makeNormalized, bigint0, bigint1, bigint10, zero, normalize$4, MAX_COMPARISON_SCALE_ALIGNMENT, comparisonPowersOfTen, compareBigInt, compareMagnitude, compare, sign$2, format$1, toExponential, isZero;
+var init_BigDecimal = __esmMin((() => {
+	init_Equal();
+	init_Hash();
+	init_Inspectable();
+	init_Order();
+	init_Pipeable();
+	init_Predicate();
+	TypeId$44 = "~effect/BigDecimal";
+	BigDecimalProto = {
+		[TypeId$44]: TypeId$44,
+		[symbol$3]() {
+			const normalized = normalize$4(this);
+			return combine$1(string$3(String(normalized.value)), number$1(normalized.scale));
+		},
+		[symbol$2](that) {
+			return isBigDecimal(that) && compare(this, that) === 0;
+		},
+		toString() {
+			return `BigDecimal(${format$1(this)})`;
+		},
+		toJSON() {
+			return {
+				_id: "BigDecimal",
+				value: String(this.value),
+				scale: this.scale
+			};
+		},
+		[NodeInspectSymbol]() {
+			return this.toJSON();
+		},
+		pipe() {
+			return pipeArguments(this, arguments);
+		}
+	};
+	isBigDecimal = (u) => hasProperty(u, TypeId$44);
+	make$101 = (value, scale) => {
+		if (!Number.isSafeInteger(scale)) throw new RangeError(`Scale must be a safe integer, got ${scale}`);
+		const o = Object.create(BigDecimalProto);
+		o.value = value;
+		o.scale = scale;
+		return o;
+	};
+	makeNormalized = (value, scale) => {
+		const o = make$101(value, scale);
+		o.normalized = o;
+		return o;
+	};
+	bigint0 = /*#__PURE__*/ BigInt(0);
+	bigint1 = /*#__PURE__*/ BigInt(1);
+	bigint10 = /*#__PURE__*/ BigInt(10);
+	zero = /*#__PURE__*/ makeNormalized(bigint0, 0);
+	normalize$4 = (self) => {
+		if (self.normalized === void 0) {
+			if (self.value === bigint0) self.normalized = zero;
+			else {
+				const digits = `${self.value}`;
+				let end = digits.length;
+				while (digits[end - 1] === "0") end--;
+				self.normalized = makeNormalized(BigInt(digits.slice(0, end)), self.scale - (digits.length - end));
+			}
+		}
+		return self.normalized;
+	};
+	MAX_COMPARISON_SCALE_ALIGNMENT = 100;
+	comparisonPowersOfTen = [bigint1];
+	compareBigInt = (self, that) => self === that ? 0 : self < that ? -1 : 1;
+	compareMagnitude = (self, that) => {
+		const selfDigits = `${self.value < bigint0 ? -self.value : self.value}`;
+		const thatDigits = `${that.value < bigint0 ? -that.value : that.value}`;
+		const exponentDifference = BigInt(selfDigits.length - thatDigits.length) - BigInt(self.scale) + BigInt(that.scale);
+		if (exponentDifference !== bigint0) return exponentDifference < bigint0 ? -1 : 1;
+		const length = Math.max(selfDigits.length, thatDigits.length);
+		return String$6(selfDigits.padEnd(length, "0"), thatDigits.padEnd(length, "0"));
+	};
+	compare = (self, that) => {
+		if (self.scale === that.scale) return compareBigInt(self.value, that.value);
+		const selfSign = sign$2(self);
+		const thatSign = sign$2(that);
+		if (selfSign !== thatSign) return selfSign < thatSign ? -1 : 1;
+		if (selfSign === 0) return 0;
+		const scaleDifference = self.scale - that.scale;
+		const absoluteScaleDifference = Math.abs(scaleDifference);
+		if (absoluteScaleDifference > MAX_COMPARISON_SCALE_ALIGNMENT) return selfSign === -1 ? compareMagnitude(that, self) : compareMagnitude(self, that);
+		const powerOfTen = comparisonPowersOfTen[absoluteScaleDifference] ??= bigint10 ** BigInt(absoluteScaleDifference);
+		return scaleDifference > 0 ? compareBigInt(self.value, that
+total occurrences: 1
+
+===== main.cjs :: verification_uri =====
+--- hit #1 at 375119 ---
+		for (;;) {
+				const { value, done } = await reader.read();
+				if (done) break;
+				total += value.byteLength;
+				if (total > 262144) throw new Error("Connection service response too large");
+				chunks.push(value);
+			}
+		} catch {
+			signal?.throwIfAborted();
+			throw new ControlError(503, "Connection service response interrupted");
+		} finally {
+			await reader.cancel().catch(() => {});
+			reader.releaseLock();
+		}
+		let value;
+		try {
+			value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+		} catch {
+			throw new ControlError(reply.status >= 400 ? reply.status : 502, "Invalid connection service response");
+		}
+		if (!reply.ok) {
+			const error = value;
+			const code = typeof error?.code === "string" && /^[a-z_]{1,64}$/.test(error.code) ? error.code : "request_failed";
+			const seconds = Number(reply.headers.get("Retry-After") ?? error?.retry_after_seconds ?? 0);
+			const retryAfterMs = Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 300) * 1e3 : 0;
+			throw new ControlError(reply.status, reply.status === 401 ? "Device authorization expired or revoked" : `Connection service returned ${reply.status} (${code})`, code, retryAfterMs);
+		}
+		return value;
+	}
+	async enroll(label, kind, signal) {
+		const result = await this.call("enroll", {
+			label,
+			kind,
+			...publicIdentity(this.identity)
+		}, void 0, signal);
+		if (typeof result?.enrollment_id !== "string" || typeof result.device_secret !== "string" || typeof result.user_code !== "string" || result.verification_uri !== "https://deepai.org/deepai_code/connect/approve/" || !Number.isInteger(result.expires_in) || result.expires_in < 1 || result.expires_in > 600 || result.interval !== 5) throw new Error("Invalid device enrollment response");
+		return result;
+	}
+	async poll(receipt, signal) {
+		const value = await this.call("poll", {
+			enrollment_id: receipt.enrollment_id,
+			device_secret: receipt.device_secret
+		}, void 0, signal);
+		if (value?.status === "approved" && typeof value.device_id === "string" && /^[0-9a-f-]{36}$/.test(value.device_id)) return {
+			status: "approved",
+			registration: {
+				deviceId: value.device_id,
+				generation: 1
+			}
+		};
+		if (value && [
+			"pending",
+			"denied",
+			"revoked",
+			"expired"
+		].includes(String(value.status))) return { status: value.status };
+		throw new Error("Invalid enrollment state");
+	}
+}, TypeId$44, BigDecimalProto, isBigDecimal, make$101, makeNormalized, bigint0, bigint1, bigint10, zero, normalize$4, MAX_COMPARISON_SCALE_ALIGNMENT, comparisonPowersOfTen, compareBigInt, compareMagnitude, compare, sign$2, format$1, toExponential, isZero;
+var init_BigDecimal = __esmMin((() => {
+	init_Equal();
+	init_Hash();
+	init_Inspectable();
+	init_Order();
+	init_Pipeable();
+	init_Predicate();
+	TypeId$44 = "~effect/BigDecimal";
+	BigDecimalProto = {
+		[TypeId$44]: TypeId$44,
+		[symbol$3]() {
+			const normalized = normalize$4(this);
+			return combine$1(string$3(String(normalized.value)), number$1(normalized.scale));
+		},
+		[symbol$2](that) {
+			return isBigDecimal(that) && compare(this, that) === 0;
+		},
+		toString() {
+			return `BigDecimal(${format$1(this)})`;
+		},
+		toJSON() {
+			return {
+				_id: "BigDecimal",
+				value: String(this.value),
+				scale: this.scale
+			};
+		},
+		[NodeInspectSymbol]() {
+			return this.toJSON();
+		},
+		pipe() {
+			return pipeArguments(this, arguments);
+		}
+	};
+	isBigDecimal = (u) => hasProperty(u, TypeId$44);
+	make$101 = (value, scale) => {
+		if (!Number.isSafeInteger(scale)) throw new RangeError(`Scale must be a safe integer, got ${scale}`);
+		const o = Object.create(BigDecimalProto);
+		o.value = value;
+		o.scale = scale;
+		return o;
+	};
+	makeNormalized = (value, scale) => {
+		const o = make$101(value, scale);
+		o.normalized = o;
+		return o;
+	};
+	bigint0 = /*#__PURE__*/ BigInt(0);
+	bigint1 = /*#__PURE__*/ BigInt(1);
+	bigint10 = /*#__PURE__*/ BigInt(10);
+	zero = /*#__PURE__*/ makeNormalized(bigint0, 0);
+	normalize$4 = (self) => {
+		if (self.normalized === void 0) {
+			if (self.value === bigint0) self.normalized = zero;
+			else {
+				const digits = `${self.value}`;
+				let end = digits.length;
+				while (digits[end - 1] === "0") end--;
+				self.normalized = makeNormalized(BigInt(digits.slice(0, end)), self.scale - (digits.length - end));
+			}
+		}
+		return self.normalized;
+	};
+	MAX_COMPARISON_SCALE_ALIGNMENT = 100;
+	comparisonPowersOfTen = [bigint1];
+	compareBigInt = (self, that) => self === that ? 0 : self < that ? -1 : 1;
+	compareMagnitude = (self, that) => {
+		const selfDigi
+--- hit #2 at 1549329 ---
+gion
+//#region ../../packages/shared/src/managed/controller.ts
+function deviceFingerprint(key) {
+	return (0, node_crypto$1.createHash)("sha256").update(Buffer.from(key, "base64")).digest("hex");
+}
+var ManagedController = class ManagedController {
+	state;
+	identity;
+	control;
+	directory;
+	constructor(state, identity, request, directory) {
+		this.directory = directory;
+		this.state = state;
+		this.identity = identity;
+		this.control = new ManagedControl(identity, request);
+	}
+	static async open(directory, request = fetch, protection) {
+		const identity = await loadOrCreateIdentity((0, node_path.join)(directory, "identity.json"), protection);
+		return new ManagedController(new ManagedState((0, node_path.join)(directory, "state.sqlite")), identity, request, directory);
+	}
+	registration() {
+		return this.state.read("registration")?.value ?? void 0;
+	}
+	async resetClientIdentity(protection) {
+		if (this.registration()) throw new Error("Unlink the client before replacing its identity");
+		this.identity = await replaceIdentity((0, node_path.join)(this.directory, "identity.json"), protection);
+		this.control = new ManagedControl(this.identity, this.control.request);
+	}
+	requireRegistration() {
+		const registration = this.registration();
+		if (!registration) throw new Error("Run deepai-code connect to enroll this device first");
+		return registration;
+	}
+	async beginEnrollment(label, kind, signal) {
+		if (this.registration()) throw new Error("This device is already enrolled");
+		const verification_uri = `${CONTROL_ORIGIN}${CONTROL_PREFIX}approve/`;
+		const current = this.state.read("enrollment");
+		if (current?.value && Date.now() < current.value.startedAt + current.value.receipt.expires_in * 1e3) return {
+			...current.value.receipt,
+			verification_uri
+		};
+		const receipt = await this.control.enroll(label, kind, signal);
+		try {
+			this.state.write("enrollment", current?.revision, {
+				receipt,
+				startedAt: Date.now()
+			});
+		} catch (error) {
+			const winner = this.state.read("enrollment");
+			if (winner?.value) return {
+				...winner.value.receipt,
+				verification_uri
+			};
+			throw error;
+		}
+		return {
+			...receipt,
+			verification_uri
+		};
+	}
+	async pollEnrollment(signal) {
+		const initialRegistration = this.state.read("registration");
+		const existing = initialRegistration?.value;
+		if (existing) return {
+			status: "approved",
+			registration: existing
+		};
+		const pending = this.state.read("enrollment");
+		if (!pending?.value) throw new Error("No enrollment is pending");
+		const result = Date.now() >= pending.value.startedAt + pending.value.receipt.expires_in * 1e3 ? { status: "expired" } : await this.control.poll(pending.value.receipt, signal);
+		if (result.status === "approved") {
+			const current = this.state.read("registration");
+			if (current?.revision !== initialRegistration?.revision) throw new Error("Device enrollment changed concurrently");
+			if (!current?.value) this.state.write("registration", current?.revision, result.registration);
+			else if (current.value.deviceId !== result.registration.deviceId) throw new Error("Device enrollment changed concurrently");
+		}
+		if (result.status === "denied" || result.status === "revoked" || result.status === "expired") this.state.write("enrollment", pending.revision, null);
+		return result;
+	}
+	async unlink(signal) {
+		const current = this.state.read("registration");
+		if (current?.value) try {
+			await this.control.call("revoke", { device_id: current.value.deviceId }, current.value, signal);
+		} catch (error) {
+			if (!(error instanceof ControlError && error.status === 401)) throw error;
+		}
+		this.state.resetEnrollment(current?.revision);
+	}
+	async devices(signal) {
+		const devices = [];
+		let after;
+		const cursors = /* @__PURE__ */ new Set();
+		do {
+			const value = await this.control.call("devices", after ? { after } : null, this.requireRegistration(), signal);
+			if (!Array.isArray(value?.devices) || value.devices.length > 256) throw new Error("Invalid device list");
+			for (const device of value.devices) if (!device || typeof device.id !== "string" || typeof device.signing_key !== "string" || typeof device.label !== "string" || !["host", "client"].includes(device.kind) || !Number.isSafeInteger(device.generation) || device.generation < 1) throw new Error("Invalid device record");
+			devices.push(...value.devices);
+			after = value.next_cursor ?? void 0;
+			if (after && (typeof after !== "string" || !/^[0-9a-f-]{36}$/.test(after) || cursors.has(after))) 
+total occurrences: 5
+
+===== main.cjs :: accountRequest =====
+--- hit #1 at 372505 ---
+ror {
+	status;
+	retryable;
+	code;
+	retryAfterMs;
+	constructor(status, message, code = "transport_unavailable", retryAfterMs = 0) {
+		super(message);
+		this.status = status;
+		this.code = code;
+		this.retryAfterMs = retryAfterMs;
+		this.retryable = status === 408 || status === 429 || status >= 500;
+	}
+};
+var ManagedControl = class {
+	identity;
+	request;
+	constructor(identity, request = fetchDeepAI) {
+		this.identity = identity;
+		this.request = request;
+	}
+	async call(operation, input, registration, signal) {
+		const method = operation === "devices" || operation === "incoming" || operation === "grantStatus" || operation === "cloudStatus" ? "GET" : "POST";
+		const route = operation === "incoming" ? "rooms" : operation === "grantStatus" ? "grant" : operation === "cloudStatus" ? "cloud-workspace" : operation;
+		const query = method === "GET" && input ? new URLSearchParams(input).toString() : "";
+		const target = `${CONTROL_PREFIX}${route}/${query ? `?${query}` : ""}`;
+		const body = method === "GET" ? "" : JSON.stringify(input);
+		return this.json(target, method, body, registration, signal);
+	}
+	/** Account credentials stay in the native client; never forward them to a host. */
+	async accountRequest(route, input, token, signal) {
+		if (!/^dc_[A-Za-z0-9_-]{43}$/.test(token)) throw new ControlError(401, "Sign in to DeepAI Connect again");
+		return this.json(`${CONTROL_PREFIX}${route}/`, "POST", JSON.stringify(input), void 0, signal, token);
+	}
+	async json(target, method, body, registration, signal, token) {
+		const combined = signal ? AbortSignal.any([signal, AbortSignal.timeout(3e4)]) : AbortSignal.timeout(3e4);
+		const reply = await this.request(`${CONTROL_ORIGIN}${target}`, {
+			method,
+			redirect: "error",
+			signal: combined,
+			headers: {
+				"Content-Type": "application/json",
+				"X-DeepAI-Protocol": "1",
+				...token ? { Authorization: `Bearer ${token}` } : {},
+				...registration ? requestProof({
+					identity: this.identity,
+					...registration,
+					method,
+					target,
+					body
+				}) : {}
+			},
+			...method === "POST" ? { body } : {}
+		}).catch(() => {
+			signal?.throwIfAborted();
+			throw new ControlError(503, "Connection service temporarily unavailable");
+		});
+		const reader = reply.body?.getReader();
+		const chunks = [];
+		let total = 0;
+		if (reader) try {
+			for (;;) {
+				const { value, done } = await reader.read();
+				if (done) break;
+				total += value.byteLength;
+				if (total > 262144) throw new Error("Connection service response too large");
+				chunks.push(value);
+			}
+		} catch {
+			signal?.throwIfAborted();
+			throw new ControlError(503, "Connection service response interrupted");
+		} finally {
+			await reader.cancel().catch(() => {});
+			reader.releaseLock();
+		}
+		let value;
+		try {
+			value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+		} catch {
+			throw new ControlError(reply.status >= 400 ? reply.status : 502, "Invalid connection service response");
+		}
+		if (!reply.ok) {
+			const error = value;
+			const code = typeof error?.code === "string" && /^[a-z_]{1,64}$/.test(error.code) ? error.code : "request_failed";
+			const seconds = Number(reply.headers.get("Retry-After") ?? error?.retry_after_seconds ?? 0);
+			const retryAfterMs = Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 300) * 1e3 : 0;
+			throw new ControlError(reply.status, reply.status === 401 ? "Device authorization expired or revoked" : `Connection service returned ${reply.status} (${code})`, code, retryAfterMs);
+		}
+		return value;
+	}
+	async enroll(label, kind, signal) {
+		const result = await this.call("enroll", {
+			label,
+			kind,
+			...publicIdentity(this.identity)
+		}, void 0, signal);
+		if (typeof result?.enrollm
+total occurrences: 1
+
+===== main.cjs :: dc_ =====
+--- hit #1 at 372560 ---
+	constructor(identity, request = fetchDeepAI) {
+		this.identity = identity;
+		this.request = request;
+	}
+	async call(operation, input, registration, signal) {
+		const method = operation === "devices" || operation === "incoming" || operation === "grantStatus" || operation === "cloudStatus" ? "GET" : "POST";
+		const route = operation === "incoming" ? "rooms" : operation === "grantStatus" ? "grant" : operation === "cloudStatus" ? "cloud-workspace" : operation;
+		const query = method === "GET" && input ? new URLSearchParams(input).toString() : "";
+		const target = `${CONTROL_PREFIX}${route}/${query ? `?${query}` : ""}`;
+		const body = method === "GET" ? "" : JSON.stringify(input);
+		return this.json(target, method, body, registration, signal);
+	}
+	/** Account credentials stay in the native client; never forward them to a host. */
+	async accountRequest(route, input, token, signal) {
+		if (!/^dc_[A-Za-z0-9_-]{43}$/.test(token)) throw new ControlError(401, "Sign in to DeepAI Connect again");
+		return this.json(`${CONTROL_PREFIX}${route}/`, "POST", JSON.stringify(input), void 0, signal, token);
+	}
+	async json(target, method, body, registration, signal, token) {
+		const combined = signal ? AbortSignal.any([signal, AbortSignal.timeout(3e4)]) : AbortSignal.timeout(3e4);
+		const reply = await this.request(`${CONTROL_ORIGIN}${target}`, {
+			method,
+			redirect: "error",
+			signal: combined,
+			headers: {
+				"Content-Type": "application/json",
+				"X-DeepAI-Protocol": "1",
+				...token ? { Authorization: `Bearer ${token}` } : {},
+				...registration ? requestProof({
+					identity: this.identity,
+					...registration,
+					method,
+					target,
+					body
+				}) : {}
+			},
+			...method === "POST" ? { body } : {}
+		}).catch(() => {
+			signal?.throwIfAborted();
+			throw new ControlError(503, "Connection service temporarily unavailable");
+		});
+		const reader = reply.body?.getReader();
+		const chunks = [];
+		let total = 0;
+		if (reader) try {
+			for (;;) {
+				const { value, done } = await reader.read();
+				if (done) break;
+				total += value.byteLength;
+				if (total > 262144) throw new Error("Connection service response too large");
+				chunks.push(value);
+			}
+		} catch {
+			signal?.throwIfAborted();
+			throw new ControlError(503, "Connection service response interrupted");
+		} finally {
+			await reader.cancel().catch(() => {});
+			reader.releaseLock();
+		}
+		let value;
+		try {
+			value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+		} catch {
+			throw new Contro
+total occurrences: 1
+
+===== main.cjs :: safeStorage =====
+--- hit #1 at 2012486 ---
+aultValue: () => process.getuid?.() });
+	map$4(HostProcessPlatform, (platform) => platform === "win32");
+}));
+//#endregion
+//#region src/electron/ElectronSafeStorage.ts
+init_Context();
+init_Effect();
+init_Layer();
+init_Option();
+init_Schema();
+init_hostProcess();
+const electronSafeStorageErrorFields = { cause: Defect() };
+var ElectronSafeStorageAvailabilityError = class extends TaggedError()("ElectronSafeStorageAvailabilityError", { ...electronSafeStorageErrorFields }) {
+	get message() {
+		return "Electron safe storage failed to check encryption availability.";
+	}
+};
+var ElectronSafeStorageEncryptError = class extends TaggedError()("ElectronSafeStorageEncryptError", { ...electronSafeStorageErrorFields }) {
+	get message() {
+		return "Electron safe storage failed to encrypt a string.";
+	}
+};
+var ElectronSafeStorageDecryptError = class extends TaggedError()("ElectronSafeStorageDecryptError", { ...electronSafeStorageErrorFields }) {
+	get message() {
+		return "Electron safe storage failed to decrypt a string.";
+	}
+};
+Union([
+	ElectronSafeStorageAvailabilityError,
+	ElectronSafeStorageEncryptError,
+	ElectronSafeStorageDecryptError
+]);
+var ElectronSafeStorage = class extends Service$2()("@t3tools/desktop/electron/ElectronSafeStorage") {};
+/** @public Service construction is part of the canonical Effect module API. */
+const make$68 = gen(function* () {
+	const platform = yield* HostProcessPlatform;
+	return ElectronSafeStorage.of({
+		isEncryptionAvailable: try_({
+			try: () => electron.safeStorage.isEncryptionAvailable(),
+			catch: (cause) => new ElectronSafeStorageAvailabilityError({ cause })
+		}),
+		encryptString: (value) => try_({
+			try: () => electron.safeStorage.encryptString(value),
+			catch: (cause) => new ElectronSafeStorageEncryptError({ cause })
+		}),
+		decryptString: (value) => try_({
+			try: () => electron.safeStorage.decryptString(Buffer.from(value)),
+			catch: (cause) => new ElectronSafeStorageDecryptError({ cause })
+		}),
+		selectedStorageBackend: sync(() => {
+			if (platform !== "linux") return none$1();
+			try {
+				return fromNullishOr(electron.safeStorage.getSelectedStorageBackend());
+			} catch {
+				return none$1();
+			}
+		})
+	});
+});
+const layer$74 = effect$1(ElectronSafeStorage, make$68);
+//#endregion
+//#region ../../packages/shared/src/nodeAtomicWrite.ts
+function isTransientRenameError(error) {
+	return typeof error === "object" && error !== null && "code" in error && (error.code === "EPERM" || error.code === "EBUSY" || error.code === "EACCES");
+}
+async function renameFile(from, to) {
+	for (let attempt = 0;; attempt++) try {
+		await node_fs_promises.rename(from, to);
+		return;
+	} catch (error) {
+		if (HostProcessPlatform.defaultValue() !== "win32" || attempt >= 6 || !isTransientRenameError(error)) throw error;
+		await node_timers_promises.setTimeout(100 * 2 ** attempt);
+	}
+}
+/** Publish a staged regular file without replacing an existing destination. */
+async function publishNewFile(temporary, destination) {
+	try {
+		await node_fs_promises.link(temporary, destination);
+		return;
+	} catch (error) {
+		const code = error.code;
+		if (HostProcessPlatform.defaultValue() !== "win32" || code !== "EISDIR" && code !== "ENOTSUP") throw error;
+	}
+	const source = node_path.resolve(temporary);
+	const target = node_path.resolve(destination);
+	if (node_path.dirname(source) !== node_path.dirname(target) || !(await node_fs_promises.lstat(source)).isFile()) throw new Error("Publishing requires a regular file staged in the destination directory.");
+	const systemRoot = process.env.SystemRoot;
+	if (!systemRoot || !node_path.isAbsolute(systemRoot)) throw new Error("Windows system directory unavailable.");
+	const command = "try { [IO.File]::Move($env:T3_STAGE_FILE, $env:T3_PUBLISH_FILE) } catch { if (($_.Exception.GetBaseException().HResult -band 65535) -in 80,183) { exit 17 }; throw }";
+	try {
+		await node_util.promisify(node_child_process.execFile)(node_path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), [
+--- hit #2 at 2012660 ---
+Context();
+init_Effect();
+init_Layer();
+init_Option();
+init_Schema();
+init_hostProcess();
+const electronSafeStorageErrorFields = { cause: Defect() };
+var ElectronSafeStorageAvailabilityError = class extends TaggedError()("ElectronSafeStorageAvailabilityError", { ...electronSafeStorageErrorFields }) {
+	get message() {
+		return "Electron safe storage failed to check encryption availability.";
+	}
+};
+var ElectronSafeStorageEncryptError = class extends TaggedError()("ElectronSafeStorageEncryptError", { ...electronSafeStorageErrorFields }) {
+	get message() {
+		return "Electron safe storage failed to encrypt a string.";
+	}
+};
+var ElectronSafeStorageDecryptError = class extends TaggedError()("ElectronSafeStorageDecryptError", { ...electronSafeStorageErrorFields }) {
+	get message() {
+		return "Electron safe storage failed to decrypt a string.";
+	}
+};
+Union([
+	ElectronSafeStorageAvailabilityError,
+	ElectronSafeStorageEncryptError,
+	ElectronSafeStorageDecryptError
+]);
+var ElectronSafeStorage = class extends Service$2()("@t3tools/desktop/electron/ElectronSafeStorage") {};
+/** @public Service construction is part of the canonical Effect module API. */
+const make$68 = gen(function* () {
+	const platform = yield* HostProcessPlatform;
+	return ElectronSafeStorage.of({
+		isEncryptionAvailable: try_({
+			try: () => electron.safeStorage.isEncryptionAvailable(),
+			catch: (cause) => new ElectronSafeStorageAvailabilityError({ cause })
+		}),
+		encryptString: (value) => try_({
+			try: () => electron.safeStorage.encryptString(value),
+			catch: (cause) => new ElectronSafeStorageEncryptError({ cause })
+		}),
+		decryptString: (value) => try_({
+			try: () => electron.safeStorage.decryptString(Buffer.from(value)),
+			catch: (cause) => new ElectronSafeStorageDecryptError({ cause })
+		}),
+		selectedStorageBackend: sync(() => {
+			if (platform !== "linux") return none$1();
+			try {
+				return fromNullishOr(electron.safeStorage.getSelectedStorageBackend());
+			} catch {
+				return none$1();
+			}
+		})
+	});
+});
+const layer$74 = effect$1(ElectronSafeStorage, make$68);
+//#endregion
+//#region ../../packages/shared/src/nodeAtomicWrite.ts
+function isTransientRenameError(error) {
+	return typeof error === "object" && error !== null && "code" in error && (error.code === "EPERM" || error.code === "EBUSY" || error.code === "EACCES");
+}
+async function renameFile(from, to) {
+	for (let attempt = 0;; attempt++) try {
+		await node_fs_promises.rename(from, to);
+		return;
+	} catch (error) {
+		if (HostProcessPlatform.defaultValue() !== "win32" || attempt >= 6 || !isTransientRenameError(error)) throw error;
+		await node_timers_promises.setTimeout(100 * 2 ** attempt);
+	}
+}
+/** Publish a staged regular file without replacing an existing destination. */
+async function publishNewFile(temporary, destination) {
+	try {
+		await node_fs_promises.link(temporary, destination);
+		return;
+	} catch (error) {
+		const code = error.code;
+		if (HostProcessPlatform.defaultValue() !== "win32" || code !== "EISDIR" && code !== "ENOTSUP") throw error;
+	}
+	const source = node_path.resolve(temporary);
+	const target = node_path.resolve(destination);
+	if (node_path.dirname(source) !== node_path.dirname(target) || !(await node_fs_promises.lstat(source)).isFile()) throw new Error("Publishing requires a regular file staged in the destination directory.");
+	const systemRoot = process.env.SystemRoot;
+	if (!systemRoot || !node_path.isAbsolute(systemRoot)) throw new Error("Windows system directory unavailable.");
+	const command = "try { [IO.File]::Move($env:T3_STAGE_FILE, $env:T3_PUBLISH_FILE) } catch { if (($_.Exception.GetBaseException().HResult -band 65535) -in 80,183) { exit 17 }; throw }";
+	try {
+		await node_util.promisify(node_child_process.execFile)(node_path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), [
+			"-NoProfile",
+			"-NonInteractive",
+			"-Command",
+			command
+		], {
+			env: {
+				...process.env,
+				T3_STAGE_FILE: source,
+				T3_PUBLISH_FILE: target
+			},
+			windows
+total occurrences: 31
+
+===== main.cjs :: keyring =====
+--- hit #1 at 2836328 ---
+(directory)) return;
+	const file = await node_fs_promises.open(node_path.join(directory, "deepai-code-secret-key"), node_fs.constants.O_RDONLY | node_fs.constants.O_NOFOLLOW | node_fs.constants.O_NONBLOCK).catch((error) => {
+		if (error.code === "ENOENT") return void 0;
+		throw error;
+	});
+	if (!file) return;
+	try {
+		const info = await file.stat();
+		const key = Buffer.alloc(32);
+		if (!info.isFile() || info.mode & 63 || info.size !== 32) throw new Error("The service credential must be a private 32-byte file.");
+		if ((await file.read(key, 0, 32, 0)).bytesRead !== 32) throw new Error("The service credential could not be read whole.");
+		return key;
+	} finally {
+		await file.close();
+	}
+}
+let keychain;
+let keychainWarned = false;
+let keychainTurn = Promise.resolve();
+async function readKeyIdFile(pointer) {
+	for (let attempt = 0;; attempt++) try {
+		return await node_fs_promises.readFile(pointer, "utf8");
+	} catch (error) {
+		if (error.code === "ENOENT") return void 0;
+		if (attempt >= 6 || !isTransientRenameError(error)) throw error;
+		await node_timers_promises.setTimeout(100 * 2 ** attempt);
+	}
+}
+/** The OS-held key that `.key-id` names, made when `create` is set. Fails when the keyring cannot be asked. */
+function keychainKey(directory, create) {
+	if (create && !keyStoreOn()) return Promise.resolve(void 0);
+	const next = keychainTurn.then(() => readKeychainKey(directory, create));
+	keychainTurn = next.catch(() => void 0);
+	return next;
+}
+async function readKeychainKey(directory, create) {
+	const pointer = node_path.join(directory, ".key-id");
+	const id = await readKeyIdFile(pointer);
+	if (!id && !create) return;
+	const { AsyncEntry } = requireKeyring("@napi-rs/keyring");
+	const entry = (id) => new AsyncEntry("DeepAI Code secret store", id);
+	if (id !== void 0 && /^[0-9a-f-]{36}$/.test(id)) {
+		if (!create && keychain?.id === id) return keychain.key;
+		const held = await entry(id).getPassword();
+		if (held && /^[0-9a-f]{64}$/.test(held)) {
+			keychain = {
+				id,
+				key: Buffer.from(held, "hex")
+			};
+			return keychain.key;
+		}
+	}
+	if (!create) return;
+	if (id !== void 0) {
+		const lock = node_net.createServer((socket) => socket.destroy());
+		const digest = node_crypto$1.createHash("sha256").update(id).digest("hex");
+		try {
+			await new Promise((resolve, reject) => {
+				lock.once("error", reject);
+				lock.listen({
+					exclusive: true,
+					path: `\\\\.\\pipe\\deepai-key-repair-${digest}`
+				}, resolve);
+			});
+		} catch (error) {
+			if (error.code !== "EADDRINUSE") throw error;
+			for (let attempt = 0; attempt < 6; attempt++) {
+				await node_timers_promises.setTimeout(100 * 2 ** attempt);
+				if (await readKeyIdFile(pointer) !== id) return await readKeychainKey(directory, false);
+			}
+			throw error;
+		}
+		try {
+			if (await readKeyIdFile(pointer) !== id) return await readKeychainKey(directory, false);
+			return await publishKey(false);
+		} finally {
+			lock.close();
+		}
+	}
+	return await publishKey(true);
+	async function publishKey(exclusive) {
+		const fresh = {
+			id: node_crypto$1.randomUUID(),
+			key: node_crypto$1.randomBytes(32)
+		};
+		await entry(fresh.id).setPassword(fresh.key.toString("hex"));
+		try {
+			await writePrivateFile(pointer, fresh.id, {
+				flush: true,
+				exclusive
+			});
+		} catch (error) {
+			await entry(fresh.id).deleteCredential().catch(() => void 0);
+			if (error.code !== "EEXIST") throw error;
+			retur
+--- hit #2 at 2836820 ---
+a private 32-byte file.");
+		if ((await file.read(key, 0, 32, 0)).bytesRead !== 32) throw new Error("The service credential could not be read whole.");
+		return key;
+	} finally {
+		await file.close();
+	}
+}
+let keychain;
+let keychainWarned = false;
+let keychainTurn = Promise.resolve();
+async function readKeyIdFile(pointer) {
+	for (let attempt = 0;; attempt++) try {
+		return await node_fs_promises.readFile(pointer, "utf8");
+	} catch (error) {
+		if (error.code === "ENOENT") return void 0;
+		if (attempt >= 6 || !isTransientRenameError(error)) throw error;
+		await node_timers_promises.setTimeout(100 * 2 ** attempt);
+	}
+}
+/** The OS-held key that `.key-id` names, made when `create` is set. Fails when the keyring cannot be asked. */
+function keychainKey(directory, create) {
+	if (create && !keyStoreOn()) return Promise.resolve(void 0);
+	const next = keychainTurn.then(() => readKeychainKey(directory, create));
+	keychainTurn = next.catch(() => void 0);
+	return next;
+}
+async function readKeychainKey(directory, create) {
+	const pointer = node_path.join(directory, ".key-id");
+	const id = await readKeyIdFile(pointer);
+	if (!id && !create) return;
+	const { AsyncEntry } = requireKeyring("@napi-rs/keyring");
+	const entry = (id) => new AsyncEntry("DeepAI Code secret store", id);
+	if (id !== void 0 && /^[0-9a-f-]{36}$/.test(id)) {
+		if (!create && keychain?.id === id) return keychain.key;
+		const held = await entry(id).getPassword();
+		if (held && /^[0-9a-f]{64}$/.test(held)) {
+			keychain = {
+				id,
+				key: Buffer.from(held, "hex")
+			};
+			return keychain.key;
+		}
+	}
+	if (!create) return;
+	if (id !== void 0) {
+		const lock = node_net.createServer((socket) => socket.destroy());
+		const digest = node_crypto$1.createHash("sha256").update(id).digest("hex");
+		try {
+			await new Promise((resolve, reject) => {
+				lock.once("error", reject);
+				lock.listen({
+					exclusive: true,
+					path: `\\\\.\\pipe\\deepai-key-repair-${digest}`
+				}, resolve);
+			});
+		} catch (error) {
+			if (error.code !== "EADDRINUSE") throw error;
+			for (let attempt = 0; attempt < 6; attempt++) {
+				await node_timers_promises.setTimeout(100 * 2 ** attempt);
+				if (await readKeyIdFile(pointer) !== id) return await readKeychainKey(directory, false);
+			}
+			throw error;
+		}
+		try {
+			if (await readKeyIdFile(pointer) !== id) return await readKeychainKey(directory, false);
+			return await publishKey(false);
+		} finally {
+			lock.close();
+		}
+	}
+	return await publishKey(true);
+	async function publishKey(exclusive) {
+		const fresh = {
+			id: node_crypto$1.randomUUID(),
+			key: node_crypto$1.randomBytes(32)
+		};
+		await entry(fresh.id).setPassword(fresh.key.toString("hex"));
+		try {
+			await writePrivateFile(pointer, fresh.id, {
+				flush: true,
+				exclusive
+			});
+		} catch (error) {
+			await entry(fresh.id).deleteCredential().catch(() => void 0);
+			if (error.code !== "EEXIST") throw error;
+			return await readKeychainKey(directory, false);
+		}
+		keychain = fresh;
+		return fresh.key;
+	}
+}
+function seal(tag, key, value, name) {
+	const iv = node_crypto$1.randomBytes(12);
+	const cipher = node_crypto$1.createCipheriv("aes-256-gcm", key, iv);
+	if (name !== void 0) cipher.setAAD(Buffer.from(name));
+	const body = Buffer.concat([cipher.update(value), cipher.final()]);
+	return Buffer.concat([
+		tag,
+		iv,
+		cipher.getAuthTag(),
+		body
+	]);
+}
+function open(key, bytes, name) {
+	const decipher
+total occurrences: 15
+
+===== main.cjs :: publishableKey =====
+--- hit #1 at 4758151 ---
+ failed to persist a token; it will only be available until the app exits.");
+				}
+				else {
+					memoryFallback.set(key, value);
+					warnOnce("Clerk: OS encryption is unavailable and unencryptedFallback is not enabled, so tokens are not being persisted. The user will be signed out on the next launch. Pass `storage({ unencryptedFallback: true })` to persist unencrypted (less secure).");
+				}
+				return;
+			}
+			try {
+				const encrypted = await cipher.encrypt(value);
+				if (!isCurrentMutation(key, mutationVersion)) return;
+				store.set(key, ENCRYPTED_PREFIX + encrypted);
+				memoryFallback.delete(key);
+			} catch {
+				if (!isCurrentMutation(key, mutationVersion)) return;
+				memoryFallback.set(key, value);
+				warnOnce("Clerk: failed to securely persist a token; it will only be available until the app exits.");
+			}
+		},
+		removeItem(key) {
+			beginMutation(key);
+			memoryFallback.delete(key);
+			store.delete(key);
+		}
+	};
+}
+//#endregion
+//#region ../../packages/shared/src/relayAuth.ts
+init_Schema();
+const ClerkPublishableKeyPrefix = Literals([
+	"pk_test",
+	"pk_live",
+	"unknown"
+]);
+var ClerkPublishableKeyDecodeError = class extends TaggedError()("ClerkPublishableKeyDecodeError", {
+	keyPrefix: ClerkPublishableKeyPrefix,
+	cause: Defect()
+}) {
+	get message() {
+		return `Failed to decode Clerk publishable key (${this.keyPrefix}).`;
+	}
+};
+var ClerkPublishableKeyFrontendApiError = class extends TaggedError()("ClerkPublishableKeyFrontendApiError", {
+	keyPrefix: ClerkPublishableKeyPrefix,
+	frontendApi: String$2,
+	reason: Literals([
+		"empty",
+		"contains-path",
+		"invalid-url"
+	]),
+	cause: optional(Defect())
+}) {
+	get message() {
+		return `Invalid Clerk frontend API decoded from publishable key (${this.keyPrefix}; ${this.reason}).`;
+	}
+};
+function parseClerkFrontendApi(publishableKey) {
+	const keyPrefix = publishableKey.startsWith("pk_test_") ? "pk_test" : publishableKey.startsWith("pk_live_") ? "pk_live" : "unknown";
+	const encodedFrontendApi = publishableKey.split("_").slice(2).join("_");
+	let frontendApi;
+	try {
+		frontendApi = globalThis.atob(encodedFrontendApi).replace(/\$$/u, "");
+	} catch (cause) {
+		throw new ClerkPublishableKeyDecodeError({
+			keyPrefix,
+			cause
+		});
+	}
+	if (frontendApi.length === 0) throw new ClerkPublishableKeyFrontendApiError({
+		keyPrefix,
+		frontendApi,
+		reason: "empty"
+	});
+	if (frontendApi.includes("/")) throw new ClerkPublishableKeyFrontendApiError({
+		keyPrefix,
+		frontendApi,
+		reason: "contains-path"
+	});
+	const url = `https://${frontendApi}`;
+	try {
+		return {
+			hostname: new URL(url).hostname,
+			url
+		};
+	} catch (cause) {
+		throw new ClerkPublishableKeyFrontendApiError({
+			keyPrefix,
+			frontendApi,
+			reason: "invalid-url",
+			cause
+		});
+	}
+}
+function clerkFrontendApiHostnameFromPublishableKey(publishableKey) {
+	return parseClerkFrontendApi(publishableKey).hostname;
+}
+//#endregion
+//#region src/app/DesktopClerk.ts
+init_Context();
+init_Effect();
+init_Layer();
+init_Option();
+init_Schema();
+init_hostProcess();
+init_ElectronProtocol();
+init_DesktopConfig();
+init_DesktopEnvironment();
+var DesktopClerkBridgeInitializationError = class extends TaggedError()("DesktopClerkBridgeInitializationError", {
+	stateDir: String$2,
+	isDevelopment: Boolean$2,
+	cause: Defect()
+}) {
+	get message() {
+		return `Failed to initialize the desktop Clerk bridge for state directory "${this.stateDir}" (development: ${this.isDevelopment}).`;
+	}
+};
+var DesktopClerkBridgeCleanupError = class extends TaggedError()("DesktopClerkBridgeCleanupError", {
+	stateDir: String$2,
+	isDevelopment: Boolean$2,
+	cause: Defect()
+}) {
+	get message() {
+		return `Failed to clean up the desktop Clerk bridge for state directory "${this.stateDir}" (development: ${this.isDevelopment}).`;
+	}
+};
+var DesktopClerk = class extends Service$2()("@t3tools/desktop/app/DesktopClerk") {};
+function resolveDesktopClerkFrontendApiHostname(publishableKey) {
+	if (!PRODUCT_CAPABILITIES.connect) return void 0;
+	const normalizedKey = publishableKey?.trim();
+	if (!normalizedKey) return void 0;
+	try {
+		return clerkFrontendApiHostnameFromPublishableKey(normalizedKey);
+	} catch {
+		return;
+	}
+}
+const desktopClerkFrontendApiHostname = resolveDesktopClerkFrontendApiHostname("");
+function createDesktopClerkBridge(stateDir, isDevelopment) {
+	return createC
+--- hit #2 at 4758188 ---
+nly be available until the app exits.");
+				}
+				else {
+					memoryFallback.set(key, value);
+					warnOnce("Clerk: OS encryption is unavailable and unencryptedFallback is not enabled, so tokens are not being persisted. The user will be signed out on the next launch. Pass `storage({ unencryptedFallback: true })` to persist unencrypted (less secure).");
+				}
+				return;
+			}
+			try {
+				const encrypted = await cipher.encrypt(value);
+				if (!isCurrentMutation(key, mutationVersion)) return;
+				store.set(key, ENCRYPTED_PREFIX + encrypted);
+				memoryFallback.delete(key);
+			} catch {
+				if (!isCurrentMutation(key, mutationVersion)) return;
+				memoryFallback.set(key, value);
+				warnOnce("Clerk: failed to securely persist a token; it will only be available until the app exits.");
+			}
+		},
+		removeItem(key) {
+			beginMutation(key);
+			memoryFallback.delete(key);
+			store.delete(key);
+		}
+	};
+}
+//#endregion
+//#region ../../packages/shared/src/relayAuth.ts
+init_Schema();
+const ClerkPublishableKeyPrefix = Literals([
+	"pk_test",
+	"pk_live",
+	"unknown"
+]);
+var ClerkPublishableKeyDecodeError = class extends TaggedError()("ClerkPublishableKeyDecodeError", {
+	keyPrefix: ClerkPublishableKeyPrefix,
+	cause: Defect()
+}) {
+	get message() {
+		return `Failed to decode Clerk publishable key (${this.keyPrefix}).`;
+	}
+};
+var ClerkPublishableKeyFrontendApiError = class extends TaggedError()("ClerkPublishableKeyFrontendApiError", {
+	keyPrefix: ClerkPublishableKeyPrefix,
+	frontendApi: String$2,
+	reason: Literals([
+		"empty",
+		"contains-path",
+		"invalid-url"
+	]),
+	cause: optional(Defect())
+}) {
+	get message() {
+		return `Invalid Clerk frontend API decoded from publishable key (${this.keyPrefix}; ${this.reason}).`;
+	}
+};
+function parseClerkFrontendApi(publishableKey) {
+	const keyPrefix = publishableKey.startsWith("pk_test_") ? "pk_test" : publishableKey.startsWith("pk_live_") ? "pk_live" : "unknown";
+	const encodedFrontendApi = publishableKey.split("_").slice(2).join("_");
+	let frontendApi;
+	try {
+		frontendApi = globalThis.atob(encodedFrontendApi).replace(/\$$/u, "");
+	} catch (cause) {
+		throw new ClerkPublishableKeyDecodeError({
+			keyPrefix,
+			cause
+		});
+	}
+	if (frontendApi.length === 0) throw new ClerkPublishableKeyFrontendApiError({
+		keyPrefix,
+		frontendApi,
+		reason: "empty"
+	});
+	if (frontendApi.includes("/")) throw new ClerkPublishableKeyFrontendApiError({
+		keyPrefix,
+		frontendApi,
+		reason: "contains-path"
+	});
+	const url = `https://${frontendApi}`;
+	try {
+		return {
+			hostname: new URL(url).hostname,
+			url
+		};
+	} catch (cause) {
+		throw new ClerkPublishableKeyFrontendApiError({
+			keyPrefix,
+			frontendApi,
+			reason: "invalid-url",
+			cause
+		});
+	}
+}
+function clerkFrontendApiHostnameFromPublishableKey(publishableKey) {
+	return parseClerkFrontendApi(publishableKey).hostname;
+}
+//#endregion
+//#region src/app/DesktopClerk.ts
+init_Context();
+init_Effect();
+init_Layer();
+init_Option();
+init_Schema();
+init_hostProcess();
+init_ElectronProtocol();
+init_DesktopConfig();
+init_DesktopEnvironment();
+var DesktopClerkBridgeInitializationError = class extends TaggedError()("DesktopClerkBridgeInitializationError", {
+	stateDir: String$2,
+	isDevelopment: Boolean$2,
+	cause: Defect()
+}) {
+	get message() {
+		return `Failed to initialize the desktop Clerk bridge for state directory "${this.stateDir}" (development: ${this.isDevelopment}).`;
+	}
+};
+var DesktopClerkBridgeCleanupError = class extends TaggedError()("DesktopClerkBridgeCleanupError", {
+	stateDir: String$2,
+	isDevelopment: Boolean$2,
+	cause: Defect()
+}) {
+	get message() {
+		return `Failed to clean up the desktop Clerk bridge for state directory "${this.stateDir}" (development: ${this.isDevelopment}).`;
+	}
+};
+var DesktopClerk = class extends Service$2()("@t3tools/desktop/app/DesktopClerk") {};
+function resolveDesktopClerkFrontendApiHostname(publishableKey) {
+	if (!PRODUCT_CAPABILITIES.connect) return void 0;
+	const normalizedKey = publishableKey?.trim();
+	if (!normalizedKey) return void 0;
+	try {
+		return clerkFrontendApiHostnameFromPublishableKey(normalizedKey);
+	} catch {
+		return;
+	}
+}
+const desktopClerkFrontendApiHostname = resolveDesktopClerkFrontendApiHostname("");
+function createDesktopClerkBridge(stateDir, isDevelopment) {
+	return createClerkBridge({
+		storage: storage({ pat
+--- hit #3 at 4758240 ---
+lse {
+					memoryFallback.set(key, value);
+					warnOnce("Clerk: OS encryption is unavailable and unencryptedFallback is not enabled, so tokens are not being persisted. The user will be signed out on the next launch. Pass `storage({ unencryptedFallback: true })` to persist unencrypted (less secure).");
+				}
+				return;
+			}
+			try {
+				const encrypted = await cipher.encrypt(value);
+				if (!isCurrentMutation(key, mutationVersion)) return;
+				store.set(key, ENCRYPTED_PREFIX + encrypted);
+				memoryFallback.delete(key);
+			} catch {
+				if (!isCurrentMutation(key, mutationVersion)) return;
+				memoryFallback.set(key, value);
+				warnOnce("Clerk: failed to securely persist a token; it will only be available until the app exits.");
+			}
+		},
+		removeItem(key) {
+			beginMutation(key);
+			memoryFallback.delete(key);
+			store.delete(key);
+		}
+	};
+}
+//#endregion
+//#region ../../packages/shared/src/relayAuth.ts
+init_Schema();
+const ClerkPublishableKeyPrefix = Literals([
+	"pk_test",
+	"pk_live",
+	"unknown"
+]);
+var ClerkPublishableKeyDecodeError = class extends TaggedError()("ClerkPublishableKeyDecodeError", {
+	keyPrefix: ClerkPublishableKeyPrefix,
+	cause: Defect()
+}) {
+	get message() {
+		return `Failed to decode Clerk publishable key (${this.keyPrefix}).`;
+	}
+};
+var ClerkPublishableKeyFrontendApiError = class extends TaggedError()("ClerkPublishableKeyFrontendApiError", {
+	keyPrefix: ClerkPublishableKeyPrefix,
+	frontendApi: String$2,
+	reason: Literals([
+		"empty",
+		"contains-path",
+		"invalid-url"
+	]),
+	cause: optional(Defect())
+}) {
+	get message() {
+		return `Invalid Clerk frontend API decoded from publishable key (${this.keyPrefix}; ${this.reason}).`;
+	}
+};
+function parseClerkFrontendApi(publishableKey) {
+	const keyPrefix = publishableKey.startsWith("pk_test_") ? "pk_test" : publishableKey.startsWith("pk_live_") ? "pk_live" : "unknown";
+	const encodedFrontendApi = publishableKey.split("_").slice(2).join("_");
+	let frontendApi;
+	try {
+		frontendApi = globalThis.atob(encodedFrontendApi).replace(/\$$/u, "");
+	} catch (cause) {
+		throw new ClerkPublishableKeyDecodeError({
+			keyPrefix,
+			cause
+		});
+	}
+	if (frontendApi.length === 0) throw new ClerkPublishableKeyFrontendApiError({
+		keyPrefix,
+		frontendApi,
+		reason: "empty"
+	});
+	if (frontendApi.includes("/")) throw new ClerkPublishableKeyFrontendApiError({
+		keyPrefix,
+		frontendApi,
+		reason: "contains-path"
+	});
+	const url = `https://${frontendApi}`;
+	try {
+		return {
+			hostname: new URL(url).hostname,
+			url
+		};
+	} catch (cause) {
+		throw new ClerkPublishableKeyFrontendApiError({
+			keyPrefix,
+			frontendApi,
+			reason: "invalid-url",
+			cause
+		});
+	}
+}
+function clerkFrontendApiHostnameFromPublishableKey(publishableKey) {
+	return parseClerkFrontendApi(publishableKey).hostname;
+}
+//#endregion
+//#region src/app/DesktopClerk.ts
+init_Context();
+init_Effect();
+init_Layer();
+init_Option();
+init_Schema();
+init_hostProcess();
+init_ElectronProtocol();
+init_DesktopConfig();
+init_DesktopEnvironment();
+var DesktopClerkBridgeInitializationError = class extends TaggedError()("DesktopClerkBridgeInitializationError", {
+	stateDir: String$2,
+	isDevelopment: Boolean$2,
+	cause: Defect()
+}) {
+	get message() {
+		return `Failed to initialize the desktop Clerk bridge for state directory "${this.stateDir}" (development: ${this.isDevelopment}).`;
+	}
+};
+var DesktopClerkBridgeCleanupError = class extends TaggedError()("DesktopClerkBridgeCleanupError", {
+	stateDir: String$2,
+	isDevelopment: Boolean$2,
+	cause: Defect()
+}) {
+	get message() {
+		return `Failed to clean up the desktop Clerk bridge for state directory "${this.stateDir}" (development: ${this.isDevelopment}).`;
+	}
+};
+var DesktopClerk = class extends Service$2()("@t3tools/desktop/app/DesktopClerk") {};
+function resolveDesktopClerkFrontendApiHostname(publishableKey) {
+	if (!PRODUCT_CAPABILITIES.connect) return void 0;
+	const normalizedKey = publishableKey?.trim();
+	if (!normalizedKey) return void 0;
+	try {
+		return clerkFrontendApiHostnameFromPublishableKey(normalizedKey);
+	} catch {
+		return;
+	}
+}
+const desktopClerkFrontendApiHostname = resolveDesktopClerkFrontendApiHostname("");
+function createDesktopClerkBridge(stateDir, isDevelopment) {
+	return createClerkBridge({
+		storage: storage({ path: stateDir }),
+		passkeys: true,
+		renderer: {
+			s
+total occurrences: 8
+
+===== main.cjs :: getToken =====
+--- hit #1 at 4386980 ---
+ontext));
+	const configure = gen(function* () {
+		const commitHash = yield* resolveAboutCommitHash;
+		yield* electronApp.setName(environment.displayName);
+		yield* electronApp.setAboutPanelOptions({
+			applicationName: environment.displayName,
+			applicationVersion: /^\d+\.\d+\.\d+-beta\.\d+$/.test(environment.appVersion) ? `${environment.appVersion} T` : environment.appVersion,
+			version: getOrElse(commitHash, () => "unknown")
+		});
+		if (environment.platform === "win32") yield* electronApp.setAppUserModelId(environment.appUserModelId);
+		if (environment.platform === "darwin" && !environment.isPackaged) {
+			const iconPaths = yield* assets.iconPaths;
+			yield* match$4(isSome(iconPaths.icns) ? none$1() : iconPaths.png, {
+				onNone: () => void_$1,
+				onSome: electronApp.setDockIcon
+			});
+		}
+	}).pipe(withSpan$2("desktop.appIdentity.configure"));
+	return DesktopAppIdentity.of({
+		resolveUserDataPath: userDataPath,
+		configure
+	});
+});
+const layer$5 = effect$1(DesktopAppIdentity, make$5);
+//#endregion
+//#region ../../node_modules/.pnpm/@clerk+electron@0.0.44_@cle_825db3630672e2c6fb24109b60b6384b/node_modules/@clerk/electron/dist/esm/ipc-DSk37snY.js
+const TOKEN_CACHE_CHANNELS = {
+	getToken: "clerk:token-cache:get",
+	saveToken: "clerk:token-cache:save",
+	clearToken: "clerk:token-cache:clear"
+};
+const OAUTH_TRANSPORT_CHANNELS = {
+	getRedirectUrl: "clerk:oauth-transport:get-redirect-url",
+	open: "clerk:oauth-transport:open"
+};
+const PASSKEY_CHANNELS = {
+	create: "clerk:passkeys:create",
+	get: "clerk:passkeys:get",
+	capabilities: "clerk:passkeys:capabilities"
+};
+//#endregion
+//#region ../../node_modules/.pnpm/@clerk+electron@0.0.44_@cle_825db3630672e2c6fb24109b60b6384b/node_modules/@clerk/electron/dist/esm/index.js
+function isMainFrameEvent(event) {
+	const { sender, senderFrame } = event;
+	return sender.getType() === "window" && Boolean(senderFrame) && senderFrame === sender.mainFrame;
+}
+function assertMainFrameSender(event) {
+	if (!isMainFrameEvent(event)) throw new Error("Clerk: token-cache request did not originate from a window's main frame.");
+}
+function setupTokenCacheIpcHandlers(storage) {
+	electron.ipcMain.handle(TOKEN_CACHE_CHANNELS.getToken, (event, key) => {
+		assertMainFrameSender(event);
+		return storage.getItem(key);
+	});
+	electron.ipcMain.handle(TOKEN_CACHE_CHANNELS.saveToken, (event, key, value) => {
+		assertMainFrameSender(event);
+		return storage.setItem(key, value);
+	});
+	electron.ipcMain.handle(TOKEN_CACHE_CHANNELS.clearToken, (event, key) => {
+		assertMainFrameSender(event);
+		return storage.removeItem(key);
+	});
+	return () => {
+		electron.ipcMain.removeHandler(TOKEN_CACHE_CHANNELS.getToken);
+		electron.ipcMain.removeHandler(TOKEN_CACHE_CHANNELS.saveToken);
+		electron.ipcMain.removeHandler(TOKEN_CACHE_CHANNELS.clearToken);
+	};
+}
+const CALLBACK_TIMEOUT_MS = 18e4;
+function buildRedirectUrl(options) {
+	return `${options.renderer.scheme}://${options.renderer.host}/`;
+}
+function isMatchingCallbackUrl(url, redirectUrl) {
+	try {
+		const callback = new URL(url);
+		const expected = new URL(redirectUrl);
+		return callback.protocol === expected.protocol && callback.host === expected.host && callback.pathname === expected.pathname;
+	} catch {
+		return false;
+	}
+}
+function findMatchingCallbackUrl(argv, redirectUrl) {
+	return argv.find((url) => isMatchingCallbackUrl(url, redirectUrl));
+}
+function focusWindow(window) {
+	if (!window || w
+--- hit #2 at 4387956 ---
+DesktopAppIdentity, make$5);
+//#endregion
+//#region ../../node_modules/.pnpm/@clerk+electron@0.0.44_@cle_825db3630672e2c6fb24109b60b6384b/node_modules/@clerk/electron/dist/esm/ipc-DSk37snY.js
+const TOKEN_CACHE_CHANNELS = {
+	getToken: "clerk:token-cache:get",
+	saveToken: "clerk:token-cache:save",
+	clearToken: "clerk:token-cache:clear"
+};
+const OAUTH_TRANSPORT_CHANNELS = {
+	getRedirectUrl: "clerk:oauth-transport:get-redirect-url",
+	open: "clerk:oauth-transport:open"
+};
+const PASSKEY_CHANNELS = {
+	create: "clerk:passkeys:create",
+	get: "clerk:passkeys:get",
+	capabilities: "clerk:passkeys:capabilities"
+};
+//#endregion
+//#region ../../node_modules/.pnpm/@clerk+electron@0.0.44_@cle_825db3630672e2c6fb24109b60b6384b/node_modules/@clerk/electron/dist/esm/index.js
+function isMainFrameEvent(event) {
+	const { sender, senderFrame } = event;
+	return sender.getType() === "window" && Boolean(senderFrame) && senderFrame === sender.mainFrame;
+}
+function assertMainFrameSender(event) {
+	if (!isMainFrameEvent(event)) throw new Error("Clerk: token-cache request did not originate from a window's main frame.");
+}
+function setupTokenCacheIpcHandlers(storage) {
+	electron.ipcMain.handle(TOKEN_CACHE_CHANNELS.getToken, (event, key) => {
+		assertMainFrameSender(event);
+		return storage.getItem(key);
+	});
+	electron.ipcMain.handle(TOKEN_CACHE_CHANNELS.saveToken, (event, key, value) => {
+		assertMainFrameSender(event);
+		return storage.setItem(key, value);
+	});
+	electron.ipcMain.handle(TOKEN_CACHE_CHANNELS.clearToken, (event, key) => {
+		assertMainFrameSender(event);
+		return storage.removeItem(key);
+	});
+	return () => {
+		electron.ipcMain.removeHandler(TOKEN_CACHE_CHANNELS.getToken);
+		electron.ipcMain.removeHandler(TOKEN_CACHE_CHANNELS.saveToken);
+		electron.ipcMain.removeHandler(TOKEN_CACHE_CHANNELS.clearToken);
+	};
+}
+const CALLBACK_TIMEOUT_MS = 18e4;
+function buildRedirectUrl(options) {
+	return `${options.renderer.scheme}://${options.renderer.host}/`;
+}
+function isMatchingCallbackUrl(url, redirectUrl) {
+	try {
+		const callback = new URL(url);
+		const expected = new URL(redirectUrl);
+		return callback.protocol === expected.protocol && callback.host === expected.host && callback.pathname === expected.pathname;
+	} catch {
+		return false;
+	}
+}
+function findMatchingCallbackUrl(argv, redirectUrl) {
+	return argv.find((url) => isMatchingCallbackUrl(url, redirectUrl));
+}
+function focusWindow(window) {
+	if (!window || window.isDestroyed()) return;
+	if (window.isMinimized()) window.restore();
+	window.focus();
+}
+function assertExternalOAuthUrl(url) {
+	const parsedUrl = new URL(url);
+	if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") throw new TypeError(`Clerk: refusing to open unsupported OAuth URL protocol: ${parsedUrl.protocol}`);
+}
+function setupOAuthTransportIpcHandlers(options) {
+	const redirectUrl = buildRedirectUrl(options);
+	let pendingOAuthFlow = null;
+	const disposePendingOAuthFlow = (reason) => {
+		if (!pendingOAuthFlow) return;
+		const pending = pendingOAuthFlow;
+		clearTimeout(pendingOAuthFlow.timeout);
+		pendingOAuthFlow = null;
+		if (reason) pending.reject(reason);
+	};
+	const handleCallbackUrl = (url) => {
+		if (!pendingOAuthFlow || !isMatchingCallbackUrl(url, redirectUrl)) return;
+		const pending = pendingOAuthFlow;
+		disposePendingOAuthFlow();
+		focusWindow(pending.window);
+		pending.resolve({ callbackUrl: url });
+	};
+	const openUrlListener 
+total occurrences: 3
+
+===== main.cjs :: DEEPAI_ORIGINS =====
+--- hit #1 at 362457 ---
+etDefaultAutoSelectFamilyAttemptTimeout(Math.max(node_net.getDefaultAutoSelectFamilyAttemptTimeout(), ADDRESS_ATTEMPT_TIMEOUT_MS));
+}
+/** Include OS-installed trust without discarding bundled or explicitly added roots. */
+function configureNodeTrust() {
+	if (node_process.env.NODE_USE_SYSTEM_CA === "0") return;
+	if (typeof node_tls.getCACertificates !== "function" || typeof node_tls.setDefaultCACertificates !== "function") return;
+	const certificates = /* @__PURE__ */ new Set([...node_tls.getCACertificates("default"), ...node_tls.getCACertificates("system")]);
+	node_tls.setDefaultCACertificates([...certificates]);
+}
+//#endregion
+//#region ../../packages/shared/src/nodeNetworkBootstrap.ts
+let undici$1;
+try {
+	undici$1 = node_module.createRequire(require("url").pathToFileURL(__filename).href)("undici");
+} catch {
+	undici$1 = void 0;
+}
+configureNodeNetwork();
+configureNodeTrust();
+if (undici$1) undici$1.setGlobalDispatcher(node_process.env.NODE_USE_ENV_PROXY === "1" ? new undici$1.EnvHttpProxyAgent({ connectTimeout: CONNECT_TIMEOUT_MS }) : new undici$1.Agent({ connectTimeout: CONNECT_TIMEOUT_MS }));
+//#endregion
+//#region ../../packages/shared/src/deepAIFetch.ts
+init_proxyEnv();
+const DEEPAI_ORIGINS = /* @__PURE__ */ new Set([
+	"https://api.deepai.org",
+	"https://api2.deepai.org",
+	"https://deepai.org"
+]);
+const requireProxyTransport = node_module.createRequire(require("url").pathToFileURL(__filename).href);
+const defaultStrictTls = () => typeof __DEEPAI_SHIPPED_BUILD__ === "boolean" && __DEEPAI_SHIPPED_BUILD__ || node_sea.isSea() || /\.asar(\.unpacked)?\//.test(require("url").pathToFileURL(__filename).href) || node_process.env.DEEPAI_CODE_PACKAGED_ENTRY !== void 0;
+/**
+* Shipped builds always verify DeepAI's certificate, whatever NODE_TLS_REJECT_UNAUTHORIZED
+* says. Trusted: Node's default list (with a company's NODE_EXTRA_CA_CERTS) and the OS store.
+*/
+function deepAIStrictTlsOptions() {
+	if (typeof node_tls.getCACertificates !== "function") return { rejectUnauthorized: true };
+	const ca = [.../* @__PURE__ */ new Set([...node_tls.getCACertificates("default"), ...node_process.env.NODE_USE_SYSTEM_CA === "0" ? [] : node_tls.getCACertificates("system")])];
+	return ca.length > 0 ? {
+		rejectUnauthorized: true,
+		ca
+	} : { rejectUnauthorized: true };
+}
+function makeDeepAIFetch(options) {
+	const idleTimeout = typeof options === "number" ? options : options?.idleTimeout;
+	const strictTlsOption = typeof options === "number" ? void 0 : options?.strictTls;
+	let direct;
+	let proxied;
+	let directStrict;
+	let proxiedStrict;
+	return (input, init) => {
+		const env = node_process.env;
+		const origin = new URL(input instanceof Request ? input.url : input).origin;
+		const isDeepAIOrigin = DEEPAI_ORIGINS.has(origin);
+		const strictTls = isDeepAIOrigin && (strictTlsOption ?? defaultStrictTls());
+		const useProxy = isDeepAIOrigin && env.NODE_USE_ENV_PROXY !== "0" && Boolean(env.https_proxy || env.HTTPS_PROXY || env.http_proxy || env.HTTP_PROXY);
+		if (!useProxy && !strictTls && idleTimeout === void 0) return fetch(input, init);
+		let dispatcher = useProxy ? strictTls ? proxiedStrict : proxied : strictTls ? directStrict : direct;
+		if (!dispatcher) {
+			let undici;
+			try {
+				undici = requireProxyTransport("undici");
+			} catch (cause) {
+				if (useProxy || strictTls && env.NODE_TLS_REJECT_UNAUTHORIZED === "0") throw cause;
+				return fetch(input, init);
+			}
+			const { Agent, getGlobalDispatcher, Dispatcher1Wrapper, EnvHttpProxyAgent } = undici;
+			const tls = strictTls ? deepAIStrictTlsOptions() : void 0;
+			const proxy = useProxy ? readProxyEnv(env) : void 0;
+			if (proxy instanceof ProxyEnvError) throw proxy;
+			const base = proxy ? new EnvHttpProxyAgent({
+				httpProxy: proxy.httpProxy,
+				httpsProxy: proxy.httpsProxy,
+				connectTimeout: CONNECT_TIMEOUT_MS,
+				...tls ? {
+					connect: tls,
+					proxyTls: tls,
+					requestTls: tls
+				} : {}
+			}) : tls ? new Agent({
+				connectTimeout: CONNECT_TIMEOUT_MS,
+				connect: tls
+			}) : getGlobalDispatcher();
+			dispatcher = new Dispatcher1Wrapper(idleTimeout === void 0 ? base : base.compose((dispatch) => (requestOptions, handler) => dispatch({
+				...requestOptions,
+				headersTimeout: idleTimeout,
+				bodyTimeout: idleTimeout
+			}, handler)));
+			if (useProxy) {
+				if (strictTls) proxiedStrict = dispatcher;
+				else proxied = dispatcher;
+			} else if (strictTls) directStrict = dispatcher;
+			else direct = dispatcher;
+		}
+		const requestInit = {
+			...init,
+			dispatcher
+		};
+		return fetch(input, requestInit);
+	};
+}
+const fetchDeepAI = makeDeepAIFetch();
+//#endregion
+//#region ../../packages/shared/src/managed/identity.ts
+/** Node-only identity used by the host and Electron main pr
+total occurrences: 2
+
+===== main.cjs :: PRODUCT_CAPABILITIES =====
+--- hit #1 at 3677695 ---
+	yield* storage.write(next);
+		yield* set(state, next);
+	}));
+	return GitHubRoutingPermissions.of({
+		get: (entry) => get(state).pipe(map$4((permissions) => gitHubRoutingPermissionFor(entry, permissions))),
+		changes: changes(state),
+		set: (entry, permission) => {
+			const connectionKey = gitHubRoutingConnectionKey(entry);
+			if (connectionKey === null) return fail$5(new ConnectionBlockedError({
+				reason: "configuration",
+				detail: "This environment does not have a saved connection endpoint."
+			}));
+			return update((current) => [...current.filter((value) => value.environmentId !== entry.target.environmentId), ...permission === "off" ? [] : [{
+				environmentId: entry.target.environmentId,
+				connectionKey,
+				permission
+			}]]);
+		},
+		forget: (environmentId) => update((current) => current.some((permission) => permission.environmentId === environmentId) ? current.filter((permission) => permission.environmentId !== environmentId) : current)
+	});
+});
+//#endregion
+//#region ../../packages/shared/src/productCapabilities.ts
+/** Product-level capability availability in the DeepAI desktop fork.
+* Keep the provider, local workspace, and direct-pairing layers independent.
+*/
+const PRODUCT_CAPABILITIES = {
+	managedSsh: false,
+	agentDelegation: true,
+	connect: false,
+	mobilePush: false,
+	upstreamAnalytics: false,
+	upstreamChannelBranding: false,
+	hostSelfUpdate: false,
+	cliReleaseDownload: false
+};
+//#endregion
+//#region ../../packages/client-runtime/src/connection/compatibility.ts
+init_src();
+function orchestrationProtocolCompatibilityError(descriptor) {
+	const serverProtocolVersion = descriptor.orchestrationProtocolVersion ?? 1;
+	if (serverProtocolVersion === 2) return null;
+	return serverProtocolVersion > 2 ? new ConnectionBlockedError({
+		reason: "unsupported",
+		detail: `This client is not supported by this server. Update your app or use a compatible release to connect to ${descriptor.label}.`
+	}) : new ConnectionBlockedError({
+		reason: "unsupported",
+		detail: `This client requires a newer server. Update T3 Code on ${descriptor.label} to connect.`,
+		...canSelfUpdate(descriptor) ? { serverUpdateRequired: true } : {}
+	});
+}
+/** Whether this client can drive the host's update remotely. */
+function canSelfUpdate(descriptor) {
+	const { serverSelfUpdate, desktopAppUpdate } = descriptor.capabilities;
+	return serverSelfUpdate !== void 0 && (serverSelfUpdate === "desktop-managed" ? desktopAppUpdate === true : PRODUCT_CAPABILITIES.hostSelfUpdate);
+}
+function appendOrchestrationProtocol(socketUrl) {
+	const url = new URL(socketUrl);
+	url.searchParams.set(ORCHESTRATION_PROTOCOL_QUERY_PARAM, String(2));
+	return url.toString();
+}
+//#endregion
+//#region ../../packages/shared/src/relayTracing.ts
+init_Context();
+init_Effect();
+init_Option();
+init_Tracer();
+var RelayClientTracer = class extends Reference("@t3tools/shared/relayTracing/RelayClientTracer", { defaultValue: () => none$1() }) {};
+/**
+* The tracer that was active before relay tracing took over, so work nested
+* inside a relay span can return to it.
+*/
+var LocalTracer = class extends Reference("@t3tools/shared/relayTracing/LocalTracer", { defaultValue: () => none$1() }) {};
+/**
+* Exports every span `effect` creates through the product tracer. Use it only
+* around DeepAI Connect work; wrap local work inside it with
+* {@link withLocalTracing} so it stays off the product tracer.
+*/
+const withRelayClientTracing = (effect) => RelayClientTracer.pipe(flatMap$1(match$4({
+	onNone: () => effect,
+	onSome: (tracer) => Tracer.pipe(flatMap$1((local) => effect.pipe(provideService$2(Tracer, tracer), provideService$2(LocalTracer, some(local)))))
+})));
+//#endregion
+//#region ../../packages/shared/src/oau
+--- hit #2 at 3678945 ---
+tDelegation: true,
+	connect: false,
+	mobilePush: false,
+	upstreamAnalytics: false,
+	upstreamChannelBranding: false,
+	hostSelfUpdate: false,
+	cliReleaseDownload: false
+};
+//#endregion
+//#region ../../packages/client-runtime/src/connection/compatibility.ts
+init_src();
+function orchestrationProtocolCompatibilityError(descriptor) {
+	const serverProtocolVersion = descriptor.orchestrationProtocolVersion ?? 1;
+	if (serverProtocolVersion === 2) return null;
+	return serverProtocolVersion > 2 ? new ConnectionBlockedError({
+		reason: "unsupported",
+		detail: `This client is not supported by this server. Update your app or use a compatible release to connect to ${descriptor.label}.`
+	}) : new ConnectionBlockedError({
+		reason: "unsupported",
+		detail: `This client requires a newer server. Update T3 Code on ${descriptor.label} to connect.`,
+		...canSelfUpdate(descriptor) ? { serverUpdateRequired: true } : {}
+	});
+}
+/** Whether this client can drive the host's update remotely. */
+function canSelfUpdate(descriptor) {
+	const { serverSelfUpdate, desktopAppUpdate } = descriptor.capabilities;
+	return serverSelfUpdate !== void 0 && (serverSelfUpdate === "desktop-managed" ? desktopAppUpdate === true : PRODUCT_CAPABILITIES.hostSelfUpdate);
+}
+function appendOrchestrationProtocol(socketUrl) {
+	const url = new URL(socketUrl);
+	url.searchParams.set(ORCHESTRATION_PROTOCOL_QUERY_PARAM, String(2));
+	return url.toString();
+}
+//#endregion
+//#region ../../packages/shared/src/relayTracing.ts
+init_Context();
+init_Effect();
+init_Option();
+init_Tracer();
+var RelayClientTracer = class extends Reference("@t3tools/shared/relayTracing/RelayClientTracer", { defaultValue: () => none$1() }) {};
+/**
+* The tracer that was active before relay tracing took over, so work nested
+* inside a relay span can return to it.
+*/
+var LocalTracer = class extends Reference("@t3tools/shared/relayTracing/LocalTracer", { defaultValue: () => none$1() }) {};
+/**
+* Exports every span `effect` creates through the product tracer. Use it only
+* around DeepAI Connect work; wrap local work inside it with
+* {@link withLocalTracing} so it stays off the product tracer.
+*/
+const withRelayClientTracing = (effect) => RelayClientTracer.pipe(flatMap$1(match$4({
+	onNone: () => effect,
+	onSome: (tracer) => Tracer.pipe(flatMap$1((local) => effect.pipe(provideService$2(Tracer, tracer), provideService$2(LocalTracer, some(local)))))
+})));
+//#endregion
+//#region ../../packages/shared/src/oauthScope.ts
+init_Schema();
+const OAUTH_SCOPE_TOKEN = /^[\u0021\u0023-\u005b\u005d-\u007e]+$/u;
+var OAuthScopeEncodingError = class extends TaggedError()("OAuthScopeEncodingError", {
+	scopes: ArraySchema(String$2),
+	invalidScopes: ArraySchema(String$2),
+	duplicateScopes: ArraySchema(String$2)
+}) {
+	get message() {
+		return "OAuth scopes must be non-empty, syntactically valid, and unique.";
+	}
+};
+/**
+* Decodes an RFC 6749 `scope` value as a set while preserving its first-seen
+* order for canonical responses and logs.
+*/
+function parseOAuthScope(value) {
+	if (value.length === 0) return null;
+	const scopes = value.split(" ");
+	if (scopes.some((scope) => !OAUTH_SCOPE_TOKEN.test(scope))) return null;
+	return [...new Set(scopes)];
+}
+function encodeOAuthScope(scopes) {
+	const invalidScopes = scopes.filter((scope) => !OAUTH_SCOPE_TOKEN.test(scope));
+	const seen = /* @__PURE__ */ new Set();
+	const duplicateScopes = /* @__PURE__ */ new Set();
+	for (const scope of scopes) {
+		if (seen.has(scope)) duplicateScopes.add(scope);
+		seen.add(scope);
+	}
+	if (scopes.length === 0 || invalidScopes.length > 0 || duplicateScopes.size > 0) throw new OAuthScopeEncodingError({
+		scopes,
+		invalidScopes,
+		duplicateScopes: [...duplicateScopes]
+	});
+	return sco
+total occurrences: 5
+
+===== preload.cjs :: clerk =====
+--- hit #1 at 1106 ---
+peof globalThis?globalThis:"undefined"!=typeof self?self:{},n=(new e.Error).stack;n&&(e._sentryDebugIds=e._sentryDebugIds||{},e._sentryDebugIds[n]="94905fe3-3439-4cf0-9c3a-ed8a84148b96",e._sentryDebugIdIdentifier="sentry-dbid-94905fe3-3439-4cf0-9c3a-ed8a84148b96")}catch(e){}}();
+let electron = require("electron");
+function macosWindowButtonInset(zoom) {
+	return Math.round(42 * zoom / 2 - 7);
+}
+function macosTitlebarControlsLeft(zoom) {
+	return (macosWindowButtonInset(zoom) + 60) / zoom + 44 / 3;
+}
+//#endregion
+//#region ../../packages/shared/src/productCapabilities.ts
+/** Product-level capability availability in the DeepAI desktop fork.
+* Keep the provider, local workspace, and direct-pairing layers independent.
+*/
+const PRODUCT_CAPABILITIES = {
+	managedSsh: false,
+	agentDelegation: true,
+	connect: false,
+	mobilePush: false,
+	upstreamAnalytics: false,
+	upstreamChannelBranding: false,
+	hostSelfUpdate: false,
+	cliReleaseDownload: false
+};
+//#endregion
+//#region ../../node_modules/.pnpm/@clerk+electron@0.0.44_@cle_825db3630672e2c6fb24109b60b6384b/node_modules/@clerk/electron/dist/esm/ipc-DSk37snY.js
+const TOKEN_CACHE_CHANNELS = {
+	getToken: "clerk:token-cache:get",
+	saveToken: "clerk:token-cache:save",
+	clearToken: "clerk:token-cache:clear"
+};
+const OAUTH_TRANSPORT_CHANNELS = {
+	getRedirectUrl: "clerk:oauth-transport:get-redirect-url",
+	open: "clerk:oauth-transport:open"
+};
+const PASSKEY_CHANNELS = {
+	create: "clerk:passkeys:create",
+	get: "clerk:passkeys:get",
+	capabilities: "clerk:passkeys:capabilities"
+};
+//#endregion
+//#region ../../node_modules/.pnpm/@clerk+electron@0.0.44_@cle_825db3630672e2c6fb24109b60b6384b/node_modules/@clerk/electron/dist/esm/preload/index.js
+/** Exposes the native passkey bridge to the renderer. */
+function setupPasskeysPreload() {
+	const bridge = {
+		create: (options) => electron.ipcRenderer.invoke(PASSKEY_CHANNELS.create, options),
+		get: (options) => electron.ipcRenderer.invoke(PASSKEY_CHANNELS.get, options),
+		capabilities: () => electron.ipcRenderer.invoke(PASSKEY_CHANNELS.capabilities),
+		electronMajor: Number.parseInt(process.versions.electron ?? "", 10) || 0,
+		platform: process.platform
+	};
+	if (process.contextIsolated) electron.contextBridge.exposeInMainWorld("__clerk_internal_electron_passkeys", bridge);
+	else window.__clerk_internal_electron_passkeys = bridge;
+}
+/**
+* Exposes Clerk's Electron bridge from the preload script to the renderer.
+*
+* Call this from an Electron preload script. It publishes a narrow internal bridge used by
+* `@clerk/electron/react` for token storage and OAuth transport.
+*/
+function exposeClerkBridge(options) {
+	const bridge = {
+		tokenCache: {
+			getToken: (key) => electron.ipcRenderer.invoke(TOKEN_CACHE_CHANNELS.getToken, key),
+			saveToken: (key, value) => electron.ipcRenderer.invoke(TOKEN_CACHE_CHANNELS.saveToken, key, value),
+			clearToken: (key) => electron.ipcRenderer.invoke(TOKEN_CACHE_CHANNELS.clearToken, key)
+		},
+		oauthTransport: {
+			getRedirectUrl: () => electron.ipcRender
+--- hit #2 at 1180 ---
+).stack;n&&(e._sentryDebugIds=e._sentryDebugIds||{},e._sentryDebugIds[n]="94905fe3-3439-4cf0-9c3a-ed8a84148b96",e._sentryDebugIdIdentifier="sentry-dbid-94905fe3-3439-4cf0-9c3a-ed8a84148b96")}catch(e){}}();
+let electron = require("electron");
+function macosWindowButtonInset(zoom) {
+	return Math.round(42 * zoom / 2 - 7);
+}
+function macosTitlebarControlsLeft(zoom) {
+	return (macosWindowButtonInset(zoom) + 60) / zoom + 44 / 3;
+}
+//#endregion
+//#region ../../packages/shared/src/productCapabilities.ts
+/** Product-level capability availability in the DeepAI desktop fork.
+* Keep the provider, local workspace, and direct-pairing layers independent.
+*/
+const PRODUCT_CAPABILITIES = {
+	managedSsh: false,
+	agentDelegation: true,
+	connect: false,
+	mobilePush: false,
+	upstreamAnalytics: false,
+	upstreamChannelBranding: false,
+	hostSelfUpdate: false,
+	cliReleaseDownload: false
+};
+//#endregion
+//#region ../../node_modules/.pnpm/@clerk+electron@0.0.44_@cle_825db3630672e2c6fb24109b60b6384b/node_modules/@clerk/electron/dist/esm/ipc-DSk37snY.js
+const TOKEN_CACHE_CHANNELS = {
+	getToken: "clerk:token-cache:get",
+	saveToken: "clerk:token-cache:save",
+	clearToken: "clerk:token-cache:clear"
+};
+const OAUTH_TRANSPORT_CHANNELS = {
+	getRedirectUrl: "clerk:oauth-transport:get-redirect-url",
+	open: "clerk:oauth-transport:open"
+};
+const PASSKEY_CHANNELS = {
+	create: "clerk:passkeys:create",
+	get: "clerk:passkeys:get",
+	capabilities: "clerk:passkeys:capabilities"
+};
+//#endregion
+//#region ../../node_modules/.pnpm/@clerk+electron@0.0.44_@cle_825db3630672e2c6fb24109b60b6384b/node_modules/@clerk/electron/dist/esm/preload/index.js
+/** Exposes the native passkey bridge to the renderer. */
+function setupPasskeysPreload() {
+	const bridge = {
+		create: (options) => electron.ipcRenderer.invoke(PASSKEY_CHANNELS.create, options),
+		get: (options) => electron.ipcRenderer.invoke(PASSKEY_CHANNELS.get, options),
+		capabilities: () => electron.ipcRenderer.invoke(PASSKEY_CHANNELS.capabilities),
+		electronMajor: Number.parseInt(process.versions.electron ?? "", 10) || 0,
+		platform: process.platform
+	};
+	if (process.contextIsolated) electron.contextBridge.exposeInMainWorld("__clerk_internal_electron_passkeys", bridge);
+	else window.__clerk_internal_electron_passkeys = bridge;
+}
+/**
+* Exposes Clerk's Electron bridge from the preload script to the renderer.
+*
+* Call this from an Electron preload script. It publishes a narrow internal bridge used by
+* `@clerk/electron/react` for token storage and OAuth transport.
+*/
+function exposeClerkBridge(options) {
+	const bridge = {
+		tokenCache: {
+			getToken: (key) => electron.ipcRenderer.invoke(TOKEN_CACHE_CHANNELS.getToken, key),
+			saveToken: (key, value) => electron.ipcRenderer.invoke(TOKEN_CACHE_CHANNELS.saveToken, key, value),
+			clearToken: (key) => electron.ipcRenderer.invoke(TOKEN_CACHE_CHANNELS.clearToken, key)
+		},
+		oauthTransport: {
+			getRedirectUrl: () => electron.ipcRenderer.invoke(OAUTH_TRANSPORT_CHANNELS.getRedirectUrl),
+			open: (url) => elec
+total occurrences: 17
+
+===== preload.cjs :: contextBridge =====
+--- hit #1 at 2307 ---
+ASSKEY_CHANNELS = {
+	create: "clerk:passkeys:create",
+	get: "clerk:passkeys:get",
+	capabilities: "clerk:passkeys:capabilities"
+};
+//#endregion
+//#region ../../node_modules/.pnpm/@clerk+electron@0.0.44_@cle_825db3630672e2c6fb24109b60b6384b/node_modules/@clerk/electron/dist/esm/preload/index.js
+/** Exposes the native passkey bridge to the renderer. */
+function setupPasskeysPreload() {
+	const bridge = {
+		create: (options) => electron.ipcRenderer.invoke(PASSKEY_CHANNELS.create, options),
+		get: (options) => electron.ipcRenderer.invoke(PASSKEY_CHANNELS.get, options),
+		capabilities: () => electron.ipcRenderer.invoke(PASSKEY_CHANNELS.capabilities),
+		electronMajor: Number.parseInt(process.versions.electron ?? "", 10) || 0,
+		platform: process.platform
+	};
+	if (process.contextIsolated) electron.contextBridge.exposeInMainWorld("__clerk_internal_electron_passkeys", bridge);
+	else window.__clerk_internal_electron_passkeys = bridge;
+}
+/**
+* Exposes Clerk's Electron bridge from the preload script to the renderer.
+*
+* Call this from an Electron preload script. It publishes a narrow internal bridge used by
+* `@clerk/electron/react` for token storage and OAuth transport.
+*/
+function exposeClerkBridge(options) {
+	const bridge = {
+		tokenCache: {
+			getToken: (key) => electron.ipcRenderer.invoke(TOKEN_CACHE_CHANNELS.getToken, key),
+			saveToken: (key, value) => electron.ipcRenderer.invoke(TOKEN_CACHE_CHANNELS.saveToken, key, value),
+			clearToken: (key) => electron.ipcRenderer.invoke(TOKEN_CACHE_CHANNELS.clearToken, key)
+		},
+		oauthTransport: {
+			getRedirectUrl: () => electron.ipcRenderer.invoke(OAUTH_TRANSPORT_CHANNELS.getRedirectUrl),
+			open: (url) => electron.ipcRenderer.invoke(OAUTH_TRANSPORT_CHANNELS.open, url)
+		}
+	};
+	if (process.contextIsolated) electron.contextBridge.exposeInMainWorld("__clerk_internal_electron", bridge);
+	else window.__clerk_internal_electron = bridge;
+	if (options?.passkeys) setupPasskeysPreload();
+}
+//#endregion
+//#region src/ipc/channels.ts
+const IMPORT_LEGACY_HISTORY_CHANNEL = "desktop:import-legacy-history";
+const LIST_LEGACY_HISTORY_CHANNEL = "desktop:list-legacy-history";
+const READ_LEGACY_HISTORY_CHANNEL = "desktop:read-legacy-history";
+const REMOVE_LEGACY_HISTORY_CHANNEL = "desktop:remove-legacy-history";
+const PICK_FOLDER_CHANNEL = "desktop:pick-folder";
+const SET_NOTIFICATION_BADGE_CHANNEL = "desktop:set-notification-badge";
+const PICK_PROJECT_FAVICON_CHANNEL = "desktop:pick-project-favicon";
+const PICK_THEME_FILES_CHANNEL = "desktop:pick-theme-files";
+const SET_THEME_CHANNEL = "desktop:set-theme";
+const CONTEXT_MENU_CHANNEL = "desktop:context-menu";
+const OPEN_EXTERNAL_CHANNEL = "desktop:open-external";
+const OPEN_SYSTEM_SETTINGS_CHANNEL = "desktop:open-system-settings";
+const PROBE_REMOTE_EDITORS_CHANNEL = "desktop:probe-re
+--- hit #2 at 3287 ---
+m the preload script to the renderer.
+*
+* Call this from an Electron preload script. It publishes a narrow internal bridge used by
+* `@clerk/electron/react` for token storage and OAuth transport.
+*/
+function exposeClerkBridge(options) {
+	const bridge = {
+		tokenCache: {
+			getToken: (key) => electron.ipcRenderer.invoke(TOKEN_CACHE_CHANNELS.getToken, key),
+			saveToken: (key, value) => electron.ipcRenderer.invoke(TOKEN_CACHE_CHANNELS.saveToken, key, value),
+			clearToken: (key) => electron.ipcRenderer.invoke(TOKEN_CACHE_CHANNELS.clearToken, key)
+		},
+		oauthTransport: {
+			getRedirectUrl: () => electron.ipcRenderer.invoke(OAUTH_TRANSPORT_CHANNELS.getRedirectUrl),
+			open: (url) => electron.ipcRenderer.invoke(OAUTH_TRANSPORT_CHANNELS.open, url)
+		}
+	};
+	if (process.contextIsolated) electron.contextBridge.exposeInMainWorld("__clerk_internal_electron", bridge);
+	else window.__clerk_internal_electron = bridge;
+	if (options?.passkeys) setupPasskeysPreload();
+}
+//#endregion
+//#region src/ipc/channels.ts
+const IMPORT_LEGACY_HISTORY_CHANNEL = "desktop:import-legacy-history";
+const LIST_LEGACY_HISTORY_CHANNEL = "desktop:list-legacy-history";
+const READ_LEGACY_HISTORY_CHANNEL = "desktop:read-legacy-history";
+const REMOVE_LEGACY_HISTORY_CHANNEL = "desktop:remove-legacy-history";
+const PICK_FOLDER_CHANNEL = "desktop:pick-folder";
+const SET_NOTIFICATION_BADGE_CHANNEL = "desktop:set-notification-badge";
+const PICK_PROJECT_FAVICON_CHANNEL = "desktop:pick-project-favicon";
+const PICK_THEME_FILES_CHANNEL = "desktop:pick-theme-files";
+const SET_THEME_CHANNEL = "desktop:set-theme";
+const CONTEXT_MENU_CHANNEL = "desktop:context-menu";
+const OPEN_EXTERNAL_CHANNEL = "desktop:open-external";
+const OPEN_SYSTEM_SETTINGS_CHANNEL = "desktop:open-system-settings";
+const PROBE_REMOTE_EDITORS_CHANNEL = "desktop:probe-remote-editors";
+const MENU_ACTION_CHANNEL = "desktop:menu-action";
+const PASTE_AS_TEXT_CHANNEL = "desktop:paste-as-text";
+const SNAP_SHOT_EVENT_CHANNEL = "desktop:snap-shot-event";
+const QUIT_SHORTCUT_CHANNEL = "desktop:quit-shortcut";
+const TRACKPAD_SCROLL_END_CHANNEL = "desktop:trackpad-scroll-end";
+const TRACKPAD_SCROLL_END_SUBSCRIBE_CHANNEL = "desktop:trackpad-scroll-end-subscribe";
+const TRACKPAD_SCROLL_END_UNSUBSCRIBE_CHANNEL = "desktop:trackpad-scroll-end-unsubscribe";
+const GET_WINDOW_FULLSCREEN_STATE_CHANNEL = "desktop:get-window-fullscreen-state";
+const WINDOW_FULLSCREEN_STATE_CHANNEL = "desktop:window-fullscreen-state";
+const DESKTOP_APP_ACTIVATION_READY_CHANNEL = "desktop:app-activation-ready";
+const DESKTOP_APP_ACTIVATION_COMPLETE_CHANNEL = "desktop:app-activation-complete";
+const DESKTOP_APP_ACTIVATION_REQUEST_CHANNEL = "desktop:app-activation-request";
+const UPDATE_STATE_CHANNEL = "desktop:update-state";
+const UPDATE_GET_STATE_CHANNEL = "desktop:update
+total occurrences: 3

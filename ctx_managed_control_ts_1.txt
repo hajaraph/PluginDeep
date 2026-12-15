@@ -1,0 +1,120 @@
+y = createIdentity();
+	await publishIdentity(path, JSON.stringify({
+		version: 1,
+		protection: "platform",
+		ciphertext: await protection.encrypt(JSON.stringify(identity))
+	}), true);
+	return identity;
+}
+function requestProof(input) {
+	if (!/^\/[^\r\n#]*$/.test(input.target) || !/^[A-Z]+$/.test(input.method)) throw new Error("Invalid signed request target");
+	if (!Number.isSafeInteger(input.generation) || input.generation < 1) throw new Error("Invalid device generation");
+	const timestamp = String(Math.floor((input.now ?? Date.now()) / 1e3));
+	const nonce = input.nonce ?? (0, node_crypto$1.randomBytes)(24).toString("base64url");
+	const message = [
+		"deepai-code-control-v1",
+		input.deviceId,
+		String(input.generation),
+		input.method,
+		input.target,
+		timestamp,
+		nonce,
+		(0, node_crypto$1.createHash)("sha256").update(input.body).digest("hex")
+	].join("\n");
+	return {
+		"X-DeepAI-Device": input.deviceId,
+		"X-DeepAI-Time": timestamp,
+		"X-DeepAI-Nonce": nonce,
+		"X-DeepAI-Signature": (0, node_crypto$1.sign)(null, Buffer.from(message), (0, node_crypto$1.createPrivateKey)(input.identity.signingPrivateKey)).toString("base64")
+	};
+}
+//#endregion
+//#region ../../packages/shared/src/managed/control.ts
+const CONTROL_ORIGIN = "https://api.deepai.org";
+const CONTROL_PREFIX = "/deepai_code/connect/";
+var ControlError = class extends Error {
+	status;
+	retryable;
+	code;
+	retryAfterMs;
+	constructor(status, message, code = "transport_unavailable", retryAfterMs = 0) {
+		super(message);
+		this.status = status;
+		this.code = code;
+		this.retryAfterMs = retryAfterMs;
+		this.retryable = status === 408 || status === 429 || status >= 500;
+	}
+};
+var ManagedControl = class {
+	identity;
+	request;
+	constructor(identity, request = fetchDeepAI) {
+		this.identity = identity;
+		this.request = request;
+	}
+	async call(operation, input, registration, signal) {
+		const method = operation === "devices" || operation === "incoming" || operation === "grantStatus" || operation === "cloudStatus" ? "GET" : "POST";
+		const route = operation === "incoming" ? "rooms" : operation === "grantStatus" ? "grant" : operation === "cloudStatus" ? "cloud-workspace" : operation;
+		const query = method === "GET" && input ? new URLSearchParams(input).toString() : "";
+		const target = `${CONTROL_PREFIX}${route}/${query ? `?${query}` : ""}`;
+		const body = method === "GET" ? "" : JSON.stringify(input);
+		return this.json(target, method, body, registration, signal);
+	}
+	/** Account credentials stay in the native client; never forward them to a host. */
+	async accountRequest(route, input, token, signal) {
+		if (!/^dc_[A-Za-z0-9_-]{43}$/.test(token)) throw new ControlError(401, "Sign in to DeepAI Connect again");
+		return this.json(`${CONTROL_PREFIX}${route}/`, "POST", JSON.stringify(input), void 0, signal, token);
+	}
+	async json(target, method, body, registration, signal, token) {
+		const combined = signal ? AbortSignal.any([signal, AbortSignal.timeout(3e4)]) : AbortSignal.timeout(3e4);
+		const reply = await this.request(`${CONTROL_ORIGIN}${target}`, {
+			method,
+			redirect: "error",
+			signal: combined,
+			headers: {
+				"Content-Type": "application/json",
+				"X-DeepAI-Protocol": "1",
+				...token ? { Authorization: `Bearer ${token}` } : {},
+				...registration ? requestProof({
+					identity: this.identity,
+					...registration,
+					method,
+					target,
+					body
+				}) : {}
+			},
+			...method === "POST" ? { body } : {}
+		}).catch(() => {
+			signal?.throwIfAborted();
+			throw new ControlError(503, "Connection service temporarily unavailable");
+		});
+		const reader = reply.body?.getReader();
+		const chunks = [];
+		let total = 0;
+		if (reader) try {
+			for (;;) {
+				const { value, done } = await reader.read();
+				if (done) break;
+				total += value.byteLength;
+				if (total > 262144) throw new Error("Connection service response too large");
+				chunks.push(value);
+			}
+		} catch {
+			signal?.throwIfAborted();
+			throw new ControlError(503, "Connection service response interrupted");
+		} finally {
+			await reader.cancel().catch(() => {});
+			reader.releaseLock();
+		}
+		let value;
+		try {
+			value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+		} catch {
+			throw new ControlError(reply.status >= 400 ? reply.status : 502, "Invalid connection service response");
+		}
+		if (!reply.ok) {
+			const error = value;
+			const code = typeof error?.code === "string" && /^[a-z_]{1,64}$/.test(error.code) ? error.code : "request_failed";
+			const seconds = Number(reply.headers.get("Retry-After") ?? error?.retry_after_seconds ?? 0);
+			const retryAfterMs = Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 300) * 1e3 : 0;
+			throw new ControlError(reply.status, repl
