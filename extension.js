@@ -1,10 +1,13 @@
 const vscode = require('vscode')
-const { basename } = require('node:path')
+const { basename, join } = require('node:path')
 const { randomBytes } = require('node:crypto')
 const { readFileSync } = require('node:fs')
 const { markdownFileLink, renderMarkdown } = require('./markdown')
 const { projectFiles, fileReference, folderReference, resolveFolderMention, resolveMention } = require('./composer')
 const { TOOL_DEFS, TOOL_KIND, executeTool, resolveInside } = require('./tools')
+const { appendFile, mkdir, readdir, readFile, writeFile } = require('node:fs/promises')
+const { homedir } = require('node:os')
+const { piHomeDir, piSessionsDir, parsePiSession, sessionHeader, newSessionId, piEntry, piUserEntry, piAssistantEntry, piToolResultEntry } = require('./pi-history')
 const { formatSelection } = require('./helpers')
 const { DEEPAI_SECRET_KEY, parseAccount, startDeepAISignIn } = require('./deepai-auth')
 const { DeepAIClient, defaultEffort, detectMachineFingerprint, effortsForModel, isFreeModel } = require('./deepai-client')
@@ -260,6 +263,142 @@ function activate(context) {
     }
   }
 
+  function maxStepsSetting() {
+    const value = workspace.getConfiguration('pluginDeep').get('agent.maxSteps', 0)
+    const number = Math.floor(Number(value))
+    return Number.isFinite(number) && number > 0 ? number : 0
+  }
+
+  function piAppendEntry(session, entry) {
+    if (!session.piFile || !entry) return
+    session.piLastId = entry.id
+    const line = JSON.stringify(entry) + '\n'
+    session.piQueue = (session.piQueue || Promise.resolve())
+      .then(() => appendFile(session.piFile, line, 'utf8'))
+      .catch(() => { session.piFile = undefined })
+  }
+
+  async function piEnsureSession(session, root) {
+    if (!root || session.piFile) return
+    try {
+      const dir = piSessionsDir(root)
+      await mkdir(dir, { recursive: true })
+      const id = newSessionId()
+      const stamp = new Date().toISOString()
+      const file = join(dir, stamp.replaceAll(':', '-') + '_' + id + '.jsonl')
+      await writeFile(file, JSON.stringify(sessionHeader(id, root, stamp)) + '\n', 'utf8')
+      session.piFile = file
+      session.piLastId = undefined
+      piAppendEntry(session, piEntry('model_change', session.piLastId, { provider: 'deepai', modelId: session.model.id }))
+      if (session.effortId) {
+        piAppendEntry(session, piEntry('thinking_level_change', session.piLastId, { thinkingLevel: session.effortId }))
+      }
+    } catch { session.piFile = undefined }
+  }
+
+  function sameCwd(a, b) {
+    const norm = value => String(value || '').replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase()
+    return norm(a) === norm(b)
+  }
+
+  async function restorePiSession(session, cwd) {
+    if (!cwd) return
+    try {
+      const dir = piSessionsDir(cwd)
+      const names = (await readdir(dir)).filter(name => name.endsWith('.jsonl')).sort().reverse()
+      for (const name of names.slice(0, 3)) {
+        const parsed = parsePiSession(await readFile(join(dir, name), 'utf8'))
+        if (!parsed || !sameCwd(parsed.cwd, cwd)) continue
+        const model = session.models.find(entry => entry.id === parsed.modelId)
+        if (model) session.model = model
+        if (parsed.thinkingLevel &&
+          effortsForModel(session.model).some(effort => effort.id === parsed.thinkingLevel)) {
+          session.effortId = parsed.thinkingLevel
+        }
+        session.history = parsed.messages
+        session.rows = []
+        for (const message of parsed.messages) {
+          if (message.role !== 'user' && message.role !== 'assistant') continue
+          if (!message.content) continue
+          const id = randomBytes(16).toString('hex')
+          session.rows.push({
+            id, role: message.role, text: message.content,
+            markdownHtml: renderMarkdown(message.content, session.blocks, id, false),
+            model: message.role === 'assistant' ? (session.model.name || session.model.id) : undefined
+          })
+        }
+        session.piFile = join(dir, name)
+        session.piLastId = parsed.lastId
+        return
+      }
+    } catch { /* aucune session pi lisible : on repart de zéro */ }
+  }
+
+  let favoriteIdsCache
+  async function favoriteModelIds() {
+    if (favoriteIdsCache) return favoriteIdsCache
+    favoriteIdsCache = []
+    try {
+      const settings = JSON.parse(await readFile(
+        join(homedir(), '.deepai-code', 'userdata', 'client-settings.json'), 'utf8'))
+      for (const favorite of settings.favorites || []) {
+        let model = favorite?.model
+        if (typeof model === 'string' && model.startsWith('[')) {
+          try { model = JSON.parse(model).at(-1) } catch { /* favori illisible */ }
+        }
+        if (typeof model === 'string' && model) favoriteIdsCache.push(model.split('/').pop())
+      }
+    } catch { /* réglages Desktop illisibles : ordre par défaut */ }
+    return favoriteIdsCache
+  }
+
+  function applyFavoriteOrder(models, ids) {
+    if (!ids.length) return models
+    const rank = new Map(ids.map((id, index) => [id, index]))
+    return [...models].sort((a, b) => (rank.get(a.id) ?? ids.length) - (rank.get(b.id) ?? ids.length))
+  }
+
+  function skillFrontmatter(head, key) {
+    const match = head.match(new RegExp('^' + key + ':\\s*(.+)$', 'm'))
+    return match ? match[1].trim().replace(/^["']|["']$/g, '') : undefined
+  }
+
+  async function loadSkills(cwd) {
+    const dirs = []
+    if (cwd) dirs.push(join(cwd, '.pi', 'skills'), join(cwd, '.agents', 'skills'))
+    dirs.push(join(homedir(), '.agents', 'skills'), join(piHomeDir(), 'skills'))
+    const found = new Map()
+    for (const dir of dirs) {
+      let entries
+      try { entries = await readdir(dir, { withFileTypes: true }) } catch { continue }
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue
+        const skillFile = join(dir, entry.name, 'SKILL.md')
+        let head
+        try { head = (await readFile(skillFile, 'utf8')).slice(0, 4096) } catch { continue }
+        const name = skillFrontmatter(head, 'name') || entry.name
+        if (found.has(name)) continue
+        found.set(name, {
+          name, displayName: name,
+          detail: (skillFrontmatter(head, 'description') || '').slice(0, 180),
+          local: Boolean(cwd && dir.startsWith(cwd)),
+          path: skillFile
+        })
+      }
+    }
+    return [...found.values()].sort((a, b) => a.name.localeCompare(b.name))
+  }
+
+  async function skillContent(session, name) {
+    if (!session.skillsCache) session.skillsCache = await loadSkills(currentFolder()).catch(() => [])
+    const skill = session.skillsCache.find(entry => entry.name === name)
+    if (!skill) return
+    if (!skill.content) {
+      try { skill.content = await readFile(skill.path, 'utf8') } catch { return }
+    }
+    return skill
+  }
+
   async function openDirectPanel() {
     const clientInstance = await ensureDirectClient()
     if (!clientInstance) return
@@ -284,14 +423,16 @@ function activate(context) {
       directSession = undefined
       return post({ connection: 'offline', error: t('Aucun modèle DeepAI reçu.') })
     }
+    models = applyFavoriteOrder(models, await favoriteModelIds())
     const model = models.find(entry => entry.reasoning && isFreeModel(entry)) ||
       models.find(entry => entry.reasoning) || models[0]
     directSession = {
       models, model, effortId: defaultEffort(model), mode: 'approval-required',
       history: [], rows: [], blocks: new Map(), busy: false
     }
+    await restorePiSession(directSession, currentFolder())
     commands.executeCommand('setContext', 'pluginDeep.open', true)
-    post({ reset: true, connection: 'online', state: directState(), messages: [] })
+    post({ reset: true, connection: 'online', state: directState(), messages: directSession.rows })
   }
 
   function setDirectModel(request) {
@@ -305,6 +446,12 @@ function activate(context) {
     if (request.effort !== undefined) session.effortId = request.effort
     if (!effortsForModel(model).some(effort => effort.id === session.effortId)) {
       session.effortId = defaultEffort(model)
+    }
+    if (session.piFile) {
+      piAppendEntry(session, piEntry('model_change', session.piLastId, { provider: 'deepai', modelId: session.model.id }))
+      if (session.effortId) {
+        piAppendEntry(session, piEntry('thinking_level_change', session.piLastId, { thinkingLevel: session.effortId }))
+      }
     }
     post({ state: directState() })
   }
@@ -372,10 +519,20 @@ function activate(context) {
       id: userId, role: 'user', text,
       markdownHtml: renderMarkdown(text, session.blocks, userId, false), sentAt: Date.now()
     }
-    session.rows.push(userRow)
-    session.history.push({ role: 'user', content: text })
-    post({ sent: true, state: directState(), messages: [userRow] })
     const root = currentFolder()
+    let apiText = text
+    const skillMatch = text.match(/^\/([\w-]+)(?:\s+|$)/)
+    if (skillMatch) {
+      const skill = await skillContent(session, skillMatch[1]).catch(() => undefined)
+      if (skill?.content) {
+        apiText = '[Skill: ' + skill.name + ']\n' + skill.content + '\n\n---\n' + text.slice(skillMatch[0].length)
+      }
+    }
+    session.rows.push(userRow)
+    session.history.push({ role: 'user', content: apiText })
+    post({ sent: true, state: directState(), messages: [userRow] })
+    await piEnsureSession(session, root)
+    if (session.piFile) piAppendEntry(session, piUserEntry(session.piLastId, apiText))
     const turnId = randomBytes(16).toString('hex')
     session.turnId = turnId
     const turnStart = Date.now()
@@ -383,8 +540,9 @@ function activate(context) {
     let failure
     let lastRow
     let toolOrdinal = 0
+    const stepLimit = maxStepsSetting()
     try {
-      for (let round = 0; round < 12; round++) {
+      for (let round = 0; stepLimit <= 0 || round < stepLimit; round++) {
         if (session.abort.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' })
         const assistantId = randomBytes(16).toString('hex')
         const assistantRow = {
@@ -416,6 +574,13 @@ function activate(context) {
         assistantRow.streaming = false
         const calls = (result.toolCalls || []).filter(call => call.name)
         if (!calls.length) {
+          if (session.piFile) {
+            piAppendEntry(session, piAssistantEntry(session.piLastId, {
+              text: output, reasoning: result.reasoning || '', toolCalls: [],
+              modelId: session.model.id, thinkingLevel: session.effortId,
+              usage: result.usage, stopReason: 'stop'
+            }))
+          }
           if (output) session.history.push({ role: 'assistant', content: output })
           post({ messages: [{ ...assistantRow }] })
           break
@@ -429,6 +594,13 @@ function activate(context) {
         if (result.reasoning) assistantMessage.reasoning_content = result.reasoning
         apiMessages.push(assistantMessage)
         session.history.push(assistantMessage)
+        if (session.piFile) {
+          piAppendEntry(session, piAssistantEntry(session.piLastId, {
+            text: output, reasoning: result.reasoning || '', toolCalls: calls,
+            modelId: session.model.id, thinkingLevel: session.effortId,
+            usage: result.usage, stopReason: 'toolUse'
+          }))
+        }
         for (let i = 0; i < calls.length; i++) {
           const call = calls[i]
           let args = {}
@@ -442,6 +614,7 @@ function activate(context) {
             (session.stepPaths ||= {})[step.id] = step.detail || args.path
           }
           post({ activities: [{ ...step, status: 'running' }] })
+          const toolStart = Date.now()
           let content
           let status = 'completed'
           const extra = {}
@@ -468,13 +641,16 @@ function activate(context) {
           }
           if (extra.output === undefined && extra.readOutput === undefined) extra.output = content
           post({ activities: [{ ...step, status, ...extra }] })
+          if (session.piFile) {
+            piAppendEntry(session, piToolResultEntry(session.piLastId, toolCalls[i].id, call.name, content, status !== 'completed', Date.now() - toolStart))
+          }
           const toolMessage = { role: 'tool', tool_call_id: toolCalls[i].id, content }
           apiMessages.push(toolMessage)
           session.history.push(toolMessage)
         }
         post({ messages: [{ ...assistantRow }] })
-        if (round === 11) {
-          const note = t('Limite d’étapes atteinte (12).')
+        if (stepLimit > 0 && round === stepLimit - 1) {
+          const note = t('Limite d’étapes atteinte ({n}).').replace('{n}', String(stepLimit))
           const noteRow = {
             id: randomBytes(16).toString('hex'), role: 'assistant', text: note,
             markdownHtml: renderMarkdown(note, session.blocks, turnId + 'note', false),
@@ -482,6 +658,12 @@ function activate(context) {
           }
           session.rows.push(noteRow)
           session.history.push({ role: 'assistant', content: note })
+          if (session.piFile) {
+            piAppendEntry(session, piAssistantEntry(session.piLastId, {
+              text: note, toolCalls: [], modelId: session.model.id,
+              thinkingLevel: session.effortId, stopReason: 'stop'
+            }))
+          }
           post({ messages: [noteRow] })
         }
       }
@@ -597,8 +779,13 @@ function activate(context) {
         if (ref) return openReference(ref, Boolean(ref.folder))
         return post({ error: 'Ce fichier est introuvable ou inaccessible dans ce projet.' })
       }
-      case 'commands':
-        return post({ request: data.request, catalog: { skills: [], commands: [], tools: [] }, editor: [] })
+      case 'commands': {
+        const session = directSession
+        if (!session) return post({ request: data.request, catalog: { skills: [], commands: [], tools: [] }, editor: [] })
+        if (!session.skillsCache) session.skillsCache = await loadSkills(currentFolder()).catch(() => [])
+        const skills = session.skillsCache.map(({ content, ...skill }) => skill)
+        return post({ request: data.request, catalog: { skills, commands: [], tools: [] }, editor: [] })
+      }
       case 'link': {
         if (typeof data.text !== 'string' || data.text.length > 4096) return
         const ref = markdownFileLink(data.text)

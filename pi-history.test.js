@@ -1,0 +1,74 @@
+const assert = require('node:assert/strict')
+const { test } = require('node:test')
+const {
+  slugForCwd, piSessionsDir, sessionHeader, piEntry,
+  parsePiSession, piUserEntry, piAssistantEntry, piToolResultEntry
+} = require('./pi-history')
+
+test('slug du cwd comme les dossiers sessions du Desktop', () => {
+  assert.equal(slugForCwd('d:\\PluginDeep'), '--d--PluginDeep--')
+  assert.equal(slugForCwd('D:\\Transport-CICD'), '--D--Transport-CICD--')
+  assert.match(piSessionsDir('d:\\PluginDeep'), /sessions[\\/]+--d--PluginDeep--$/)
+})
+
+test('parse une session pi v3 : modèle, réflexion, messages et outils', () => {
+  const lines = [
+    sessionHeader('01a2766a-d675-74ea-9a79-c39b8f41f508', 'd:\\PluginDeep', '2026-12-14T21:17:22.933Z'),
+    piEntry('model_change', 'aaaabbbb', { provider: 'deepai', modelId: 'glm-5.3-flash' }),
+    piEntry('thinking_level_change', 'aaaabbbb', { thinkingLevel: 'high' }),
+    piUserEntry('aaaabbbb', 'Lis a.js'),
+    piAssistantEntry('aaaabbbb', {
+      text: '', reasoning: 'je lis', modelId: 'glm-5.3-flash', thinkingLevel: 'high',
+      toolCalls: [{ id: 'call_1', name: 'read_file', arguments: '{"path":"a.js"}' }]
+    }),
+    piToolResultEntry('aaaabbbb', 'call_1', 'read_file', '1| salut', false, 12),
+    piAssistantEntry('aaaabbbb', {
+      text: 'Fichier lu.', modelId: 'glm-5.3-flash', usage: { prompt_tokens: 10, completion_tokens: 5 }
+    })
+  ]
+  const parsed = parsePiSession(lines.map(entry => JSON.stringify(entry)).join('\n'))
+  assert.equal(parsed.cwd, 'd:\\PluginDeep')
+  assert.equal(parsed.modelId, 'glm-5.3-flash')
+  assert.equal(parsed.thinkingLevel, 'high')
+  assert.equal(parsed.messages.length, 4)
+  assert.deepEqual(parsed.messages[0], { role: 'user', content: 'Lis a.js' })
+  assert.equal(parsed.messages[1].role, 'assistant')
+  assert.equal(parsed.messages[1].reasoning_content, 'je lis')
+  assert.equal(parsed.messages[1].tool_calls[0].function.name, 'read_file')
+  assert.equal(parsed.messages[1].tool_calls[0].function.arguments, '{"path":"a.js"}')
+  assert.deepEqual(parsed.messages[2], { role: 'tool', tool_call_id: 'call_1', content: '1| salut' })
+  assert.equal(parsed.messages[3].content, 'Fichier lu.')
+  assert.match(parsed.lastId, /^[0-9a-f]{8}$/)
+})
+
+test('entrées pi : en-tête v3, ids hex, blocs assistant/toolResult', () => {
+  const header = sessionHeader('id-1', 'd:\\PluginDeep')
+  assert.equal(header.version, '3')
+  assert.equal(header.type, 'session')
+  const user = piUserEntry(null, 'salut')
+  assert.match(user.id, /^[0-9a-f]{8}$/)
+  assert.equal(user.parentId, null)
+  const assistant = piAssistantEntry(user.id, {
+    text: 'oui', toolCalls: [{ id: '', name: 'run_command', arguments: '{"command":"ls"}' }]
+  })
+  const callBlock = assistant.message.content.find(block => block.type === 'toolCall')
+  assert.match(callBlock.id, /^call_[0-9a-f]+$/)
+  assert.deepEqual(callBlock.arguments, { command: 'ls' })
+  assert.equal(assistant.message.stopReason, 'toolUse')
+  const tool = piToolResultEntry(assistant.id, callBlock.id, 'run_command', '[code 0]\nx', false, 42)
+  assert.equal(tool.message.role, 'toolResult')
+  assert.equal(tool.message.toolCallId, callBlock.id)
+  assert.equal(tool.message.durationMs, 42)
+})
+
+test('parse ignore les lignes invalides et les systèmes', () => {
+  const text = [
+    JSON.stringify(sessionHeader('id-2', 'd:\\X')),
+    'pas du json',
+    JSON.stringify(piEntry('message', null, { message: { role: 'system', content: '' } })),
+    JSON.stringify(piUserEntry(null, 'bonjour'))
+  ].join('\n')
+  const parsed = parsePiSession(text)
+  assert.deepEqual(parsed.messages, [{ role: 'user', content: 'bonjour' }])
+  assert.equal(parsePiSession('rien'), undefined)
+})

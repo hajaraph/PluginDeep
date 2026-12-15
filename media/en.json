@@ -282,7 +282,7 @@
   "PluginDeep veut exécuter un outil": "PluginDeep wants to run a tool",
   "Autoriser": "Allow",
   "Refuser": "Deny",
-  "Limite d’étapes atteinte (12).": "Step limit reached (12).",
+  "Limite d’étapes atteinte ({n}).": "Step limit reached ({n}).",
   "Recherche": "Search",
   "Écriture": "Write",
   "Modification": "Edit",
