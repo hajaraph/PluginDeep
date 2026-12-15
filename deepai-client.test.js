@@ -173,3 +173,55 @@ test('erreur sociale : le code remonte tel quel pour un message clair', async ()
     client.chat({ model: 'modele-a', messages: [{ role: 'user', content: 'salut' }] }),
     error => error.status === 403 && error.code === 'social_login_required')
 })
+
+test('outils : tool_calls streamés assemblés, corps avec tools et historiques transmis', async () => {
+  const corps = []
+  let chats = 0
+  const tools = [{
+    type: 'function',
+    function: { name: 'read_file', description: 'Lire un fichier', parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } }
+  }]
+  const fetchImpl = async (url, options) => {
+    if (url.endsWith('/theos')) return jsonResponse(200, { check_in: { nonce: NONCE, seconds: 600 } })
+    chats += 1
+    corps.push(JSON.parse(options.body))
+    if (chats === 1) {
+      return sseResponse([
+        { choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'read_file', arguments: '{"path":' } }] } }] },
+        { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: '"a.js"}' } }] }, finish_reason: 'tool_calls' }] }
+      ])
+    }
+    return sseResponse([{ choices: [{ delta: { content: 'Fichier lu.' }, finish_reason: 'stop' }] }])
+  }
+  const client = new DeepAIClient({ fetch: fetchImpl })
+  client.setApiKey('cle-test')
+  const first = await client.chat({
+    model: { id: 'modele-a', reasoning: true }, tools,
+    messages: [{ role: 'user', content: 'Lis a.js' }]
+  })
+  assert.equal(first.toolCalls.length, 1)
+  assert.equal(first.toolCalls[0].id, 'call_1')
+  assert.equal(first.toolCalls[0].name, 'read_file')
+  assert.equal(first.toolCalls[0].arguments, '{"path":"a.js"}')
+  assert.equal(corps[0].tool_choice, 'auto')
+  assert.equal(corps[0].tools[0].function.name, 'read_file')
+
+  const history = [
+    { role: 'user', content: 'Lis a.js' },
+    {
+      role: 'assistant', content: '', reasoning_content: 'je lis',
+      tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'read_file', arguments: '{"path":"a.js"}' } }]
+    },
+    { role: 'tool', tool_call_id: 'call_1', content: '1| salut' }
+  ]
+  const second = await client.chat({ model: { id: 'modele-a', reasoning: true }, tools, messages: history })
+  assert.equal(second.text, 'Fichier lu.')
+  const sent = corps[1].messages
+  const assistant = sent.find(m => Array.isArray(m.tool_calls))
+  assert.ok(assistant)
+  assert.equal(assistant.reasoning_content, 'je lis')
+  assert.equal(assistant.tool_calls[0].function.name, 'read_file')
+  const tool = sent.find(m => m.role === 'tool')
+  assert.equal(tool.tool_call_id, 'call_1')
+  assert.equal(tool.content, '1| salut')
+})

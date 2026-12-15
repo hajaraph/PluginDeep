@@ -370,10 +370,20 @@ class DeepAIClient {
   }
 
   #chatBody(options) {
-    const messages = (options.messages || []).map(message => ({
-      role: message.role || 'user',
-      content: typeof message.content === 'string' ? message.content : String(message.content ?? '')
-    }))
+    const messages = (options.messages || []).map(message => {
+      const out = {
+        role: message.role || 'user',
+        content: typeof message.content === 'string' ? message.content : String(message.content ?? '')
+      }
+      if (message.role === 'assistant') {
+        if (Array.isArray(message.tool_calls) && message.tool_calls.length) out.tool_calls = message.tool_calls
+        if (typeof message.reasoning_content === 'string' && message.reasoning_content) {
+          out.reasoning_content = message.reasoning_content
+        }
+      }
+      if (message.role === 'tool' && message.tool_call_id) out.tool_call_id = message.tool_call_id
+      return out
+    })
     if (!messages.some(message => message.role === 'system' || message.role === 'developer')) {
       messages.unshift({ role: 'system', content: options.system || DEFAULT_SYSTEM_PROMPT })
     }
@@ -385,20 +395,49 @@ class DeepAIClient {
       store: false
     }
     if (options.effort) body.reasoning_effort = upstreamEffort(options.model, options.effort)
+    if (options.tools?.length) {
+      body.tools = options.tools
+      body.tool_choice = 'auto'
+    }
     return body
   }
 
   #responsesBody(options) {
-    const input = (options.messages || [])
-      .filter(message => message.role !== 'system')
-      .map(message => ({
+    const input = (options.messages || []).flatMap(message => {
+      if (message.role === 'system') return []
+      if (message.role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length) {
+        const items = []
+        if (message.content) items.push({ role: 'assistant', content: message.content })
+        for (const call of message.tool_calls) {
+          items.push({
+            type: 'function_call', call_id: call.id,
+            name: call.function?.name || '', arguments: call.function?.arguments || '{}'
+          })
+        }
+        return items
+      }
+      if (message.role === 'tool') {
+        return [{
+          type: 'function_call_output', call_id: message.tool_call_id,
+          output: typeof message.content === 'string' ? message.content : String(message.content ?? '')
+        }]
+      }
+      return [{
         role: message.role || 'user',
         content: typeof message.content === 'string' ? message.content : String(message.content ?? '')
-      }))
+      }]
+    })
     const body = { model: options.modelId, input, stream: true }
     const effort = options.effort && options.effort !== 'off' && options.effort !== 'none' ?
       upstreamEffort(options.model, options.effort) : undefined
     if (effort) body.reasoning = { effort }
+    if (options.tools?.length) {
+      body.tools = options.tools.map(tool => ({
+        type: 'function', name: tool.function.name,
+        description: tool.function.description, parameters: tool.function.parameters
+      }))
+      body.tool_choice = 'auto'
+    }
     return body
   }
 
@@ -425,6 +464,7 @@ class DeepAIClient {
   async #readSse(response, endpoint, handlers) {
     const decoder = new TextDecoder()
     let buffer = ''
+    const streamedArgs = new Set()
     const dispatch = raw => {
       const data = raw.split('\n')
         .filter(line => line.startsWith('data:'))
@@ -438,6 +478,23 @@ class DeepAIClient {
           handlers.onText?.(frame.delta)
         } else if (frame.type === 'response.reasoning_summary_text.delta' && typeof frame.delta === 'string') {
           handlers.onReasoning?.(frame.delta)
+        } else if (frame.type === 'response.output_item.added' && frame.item?.type === 'function_call') {
+          handlers.onToolCall?.({
+            index: frame.output_index || 0,
+            id: frame.item.call_id || frame.item.id || '',
+            name: frame.item.name || '', args: ''
+          })
+        } else if (frame.type === 'response.function_call_arguments.delta' && typeof frame.delta === 'string') {
+          streamedArgs.add(frame.output_index || 0)
+          handlers.onToolCall?.({ index: frame.output_index || 0, id: '', name: '', args: frame.delta })
+        } else if (frame.type === 'response.output_item.done' && frame.item?.type === 'function_call' &&
+          !streamedArgs.has(frame.output_index || 0) &&
+          typeof frame.item.arguments === 'string' && frame.item.arguments) {
+          handlers.onToolCall?.({
+            index: frame.output_index || 0,
+            id: frame.item.call_id || frame.item.id || '', name: frame.item.name || '',
+            args: frame.item.arguments
+          })
         } else if (frame.type === 'response.completed') {
           handlers.onUsage?.(frame.response?.usage)
         }

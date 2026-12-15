@@ -279,11 +279,16 @@
   "Aucun modèle DeepAI reçu.": "No DeepAI models received.",
   "Images indisponibles en chat direct pour le moment.": "Images are not available in direct chat yet.",
   "Génération interrompue.": "Generation stopped.",
+  "PluginDeep veut exécuter un outil": "PluginDeep wants to run a tool",
+  "Autoriser": "Allow",
+  "Refuser": "Deny",
+  "Limite d’étapes atteinte (12).": "Step limit reached (12).",
   "DeepAI exige un compte connecté via Google ou Apple pour l’inférence. Reconnectez-vous avec Google/Apple.": "DeepAI requires an account signed in via Google or Apple for inference. Sign in again with Google/Apple.",
   "Quota direct DeepAI atteint pour ce réseau. Réessayez plus tard.": "Direct DeepAI quota reached for this network. Try again later.",
   "Check-in DeepAI du jour épuisé. La réponse peut venir d’un backend secondaire.": "Daily DeepAI check-in exhausted. The reply may come from a secondary backend.",
   "Version DeepAI (lane) refusée. Mettez à jour PluginDeep.": "DeepAI version (lane) refused. Update PluginDeep.",
   "Empreinte machine introuvable. Définissez DEEPAI_MACHINE_ID puis rouvrez VS Code.": "Machine fingerprint not found. Set DEEPAI_MACHINE_ID then reopen VS Code.",
   "Session DeepAI directe invalide. Reconnectez-vous.": "Direct DeepAI session invalid. Sign in again.",
-  "Requête DeepAI directe impossible.": "Direct DeepAI request failed."
+  "Requête DeepAI directe impossible.": "Direct DeepAI request failed.",
+  "Connectez-vous à DeepAI pour commencer.": "Sign in to DeepAI to get started."
 }

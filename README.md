@@ -1,18 +1,18 @@
-# PluginDeep 0.7.41
+# PluginDeep 0.7.45
 
-Independent chat for DeepAI Code in the VS Code / VSCodium activity bar under Windows. The panel communicates with the local Desktop server. No web tab opens at startup.
+Independent chat for DeepAI Code in the VS Code / VSCodium activity bar under Windows. The panel communicates directly with the DeepAI API; DeepAI Code Desktop is not required and is never launched. No web tab opens at startup.
 
 ## Installation and Startup
 
-1. Install DeepAI Code Desktop and configure your account or model provider. The CLI shipped with Desktop suffices. Its presence in PATH is optional.
-2. Download `plugin-deep-0.7.41.vsix` from the [releases page](https://github.com/hajaraph/PluginDeep/releases) (release `v0.7.41`), then, in **Extensions → … → Install from VSIX…**, select the downloaded file. If you used version 0.4, close all editor windows and reopen the editor so the server starts with the Pi engine included in Desktop.
+1. Download `plugin-deep-0.7.45.vsix` from the [releases page](https://github.com/hajaraph/PluginDeep/releases) (release `v0.7.45`), then, in **Extensions → … → Install from VSIX…**, select the downloaded file.
+2. Open a trusted folder in a local Windows window, click **PluginDeep** in the activity bar, then **DeepAI direct**, and sign in (Google or Apple). Models are fetched automatically as soon as you are signed in.
 3. Open a trusted folder in a local Windows window and click **PluginDeep** in the activity bar.
 
 The panel detects the server or starts it without a window, with the profile `~/.deepai-code` or `T3CODE_HOME`. It finds the project for the workspace folder and resumes the remembered thread or the most recent active conversation. If the folder is new, the first message creates the project and the conversation. Opening alone sends no message and no code snippet.
 
 ## Direct DeepAI mode (no Desktop)
 
-The **DeepAI direct** button in the panel header signs you in to DeepAI in your browser (Google or Apple) and stores the account key in VS Code Secret Storage, without launching DeepAI Code Desktop. Once signed in, the button becomes **Chat direct**: it opens a direct chat that lists the DeepAI models with their per-model Think (reasoning effort) levels and streams the model's reply. The direct chat is plain text: no agent tools, file edits, or images. With a stored direct account, the panel no longer auto-starts the local server on open; **Reconnect** still returns to the local Desktop mode.
+The **DeepAI direct** button in the panel header signs you in to DeepAI in your browser (Google or Apple) and stores the account key in VS Code Secret Storage, without launching DeepAI Code Desktop. Once signed in, the button becomes **Chat direct**: it opens a direct chat that lists the DeepAI models with their per-model Think (reasoning effort) levels and streams the model's reply. The direct chat is an agent: the model can read, edit, write and search workspace files and run commands (outputs capped for tokens), up to 12 tool steps per message. Reads run automatically; writes and commands follow the permission level in the panel (approval prompt, auto-accept edits, or full access). Images are not available in direct chat yet. Since 0.7.42 there is no local Desktop mode at all: the panel only talks to the DeepAI API directly, and a stored account loads the models automatically when the panel opens.
 
 ## Usage
 

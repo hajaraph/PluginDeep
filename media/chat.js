@@ -171,7 +171,6 @@ function renderQueue() {
 
 function update() {
   const online = connection === 'online'
-  $('#connection').textContent = { online: t('En ligne'), connecting: t('Connexion…'), offline: t('Hors ligne') }[connection]
   const directButton = $('#deepaiDirect')
   directButton.classList.toggle('ready', Boolean(directUser))
   directButton.title = t(directUser ? 'Ouvrir le chat DeepAI direct' : 'Se connecter directement à DeepAI')
@@ -238,8 +237,6 @@ function update() {
   $('#mode').dataset.mode = state.mode
   $('#mode').dataset.tip = t('Modifier les autorisations')
   $('#mode').setAttribute('aria-label', $('#mode').dataset.tip + ' · ' + t(mode[1]))
-  $('#title').hidden = !state.title
-  $('#title').textContent = state.title || ''
   $('#welcome').hidden = rows.size > 0 || Boolean(busy)
   if (connection === 'offline') notice(issue || 'Panneau déconnecté.', 'Reconnecter', 'reconnect')
   else if (issue) notice(issue, account ? 'Ouvrir DeepAI' : 'Fermer', account ? 'official' : 'dismiss')
@@ -907,7 +904,6 @@ const historyPanel = $('#history')
 function closeHistory() {
   historyPanel.hidden = true
   historyPanel.replaceChildren()
-  $('#title').setAttribute('aria-expanded', 'false')
 }
 
 function setHistoryActivity(row, busy) {
@@ -962,7 +958,6 @@ function toggleHistory(threads, fromClock) {
   }
   historyPanel.classList.toggle('from-clock', Boolean(fromClock))
   historyPanel.hidden = false
-  $('#title').setAttribute('aria-expanded', 'true')
   const focus = historyPanel.querySelector('[aria-current=true]') || historyPanel.querySelector('.thread') || historyPanel
   focus.focus()
 }
@@ -1236,7 +1231,7 @@ document.addEventListener('keydown', event => {
     const cancel = historyPanel.querySelector('.confirming .cancel-delete')
     if (cancel) return cancel.click()
     closeHistory()
-    return ($('#title').hidden ? input : $('#title')).focus()
+    return input.focus()
   }
   if (!menu || event.isComposing) return
   const { key } = event
@@ -1441,7 +1436,6 @@ function send(type) {
 }
 $('#project').onclick = () => post('project')
 $('#deepaiDirect').onclick = () => post(directUser ? 'deepaiOpenDirect' : 'deepaiLogin')
-$('#title').onclick = () => post('history')
 $('#file').onclick = () => { attachment = undefined; update(); input.focus() }
 $('#image').onclick = () => { clearImage(); issue = ''; update(); input.focus() }
 $('#explain').onclick = () => { explanation = true; post('attach') }

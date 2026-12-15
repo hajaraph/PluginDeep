@@ -24,25 +24,18 @@ button:disabled { cursor:default; opacity:.5 }
 button:focus-visible,main:focus-visible { outline:1px solid var(--vscode-focusBorder); outline-offset:-1px }
 svg { width:16px; height:16px; stroke:currentColor; fill:none; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; flex:none }
 .down { width:12px; height:12px; color:var(--subtle) }
-button span, #title { text-overflow:ellipsis; overflow:hidden; white-space:nowrap }
+button span { text-overflow:ellipsis; overflow:hidden; white-space:nowrap }
 header, .tools, #mode { display:flex; align-items:center }
 header { justify-content:space-between; gap:6px; padding:7px 14px 7px 7px; border-bottom:1px solid var(--vscode-sideBarSectionHeader-border, var(--border)) }
 #project { font-weight:500 }
 #project svg:first-child { color:var(--subtle) }
-#connection { color:var(--subtle); white-space:nowrap; font-size:.88em }
 #deepaiDirect { color:var(--subtle); white-space:nowrap; font-size:.88em; flex:none }
 #deepaiDirect.ready { color:var(--vscode-testing-iconPassed,#60be8f) }
-#connection::before { content:""; display:inline-block; width:6px; height:6px; margin:0 6px 2px 0; border-radius:50%; background:var(--vscode-editorWarning-foreground) }
-body[data-status=online] #connection::before { background:var(--vscode-testing-iconPassed,#60be8f) }
-body[data-status=offline] #connection::before { background:var(--vscode-errorForeground) }
-#title { display:block; text-align:left; margin:6px 7px 0; font-weight:600 }
-#title::after { content:'⌄'; margin-left:7px; color:var(--subtle) }
 #history {
   position:absolute; right:8px; top:44px; z-index:10; width:min(360px,100% - 16px); padding:6px;
   background:var(--vscode-menu-background,var(--glass-base)); border:1px solid var(--glass-edge); border-radius:var(--panel-radius);
   box-shadow:0 8px 30px #0004; max-height:65vh; overflow:auto; scrollbar-width:thin
 }
-#title:not([hidden]) + #history:not(.from-clock) { top:calc(57px + 1.55em) }
 #history.from-clock { top:4px }
 #history strong { display:block; padding:5px 8px; color:var(--subtle); font-size:.92em }
 #history div { display:flex; align-items:center; border-radius:var(--control-radius) }
@@ -420,3 +413,4 @@ button.mention:hover span { text-decoration:underline }
 @media(max-height:480px) { #steps ol { max-height:18vh } }
 @media(prefers-reduced-transparency:reduce) { #composer,#picker { background:var(--glass-base); backdrop-filter:none } }
 @media(forced-colors:active) { button, #composer, #picker { border:1px solid ButtonText; backdrop-filter:none } }
+article.tool { opacity:.75; font-size:12px }
