@@ -12,6 +12,7 @@ const { formatSelection } = require('./helpers')
 const { DEEPAI_SECRET_KEY, parseAccount, startDeepAISignIn } = require('./deepai-auth')
 const { DeepAIClient, defaultEffort, detectMachineFingerprint, effortsForModel, isFreeModel } = require('./deepai-client')
 const { compactionFor, loadDesktopSettings } = require('./desktop-settings')
+const { loadMcpServers, mcpFunctionName, McpStdioClient } = require('./mcp-client')
 const english = require('./media/en.json')
 const DIRECT_MODES = ['approval-required', 'auto', 'auto-accept-edits', 'full-access']
 
@@ -22,8 +23,10 @@ function activate(context) {
   const translations = locale === 'fr' ? {} : english
   const t = text => translations[text] ?? text
   let view, directLogin, directClient, directSession, directOutput, fileIndex
+  let mcpPromise, mcpClients = new Map(), mcpToolDefs = []
   let generation = 0
   context.subscriptions.push({ dispose: () => directLogin?.cancel() })
+  context.subscriptions.push({ dispose: () => closeAllMcp() })
 
   function register(id, action) {
     context.subscriptions.push(commands.registerCommand('pluginDeep.' + id, action))
@@ -406,7 +409,13 @@ function activate(context) {
   async function loadSkills(cwd) {
     const dirs = []
     if (cwd) dirs.push(join(cwd, '.pi', 'skills'), join(cwd, '.agents', 'skills'))
-    dirs.push(join(homedir(), '.agents', 'skills'), join(piHomeDir(), 'skills'))
+    dirs.push(join(homedir(), '.agents', 'skills'))
+    for (const root of [join(homedir(), '.agents', 'packages'), join(piHomeDir(), 'packages')]) {
+      let packages
+      try { packages = await readdir(root, { withFileTypes: true }) } catch { continue }
+      for (const pkg of packages) if (pkg.isDirectory()) dirs.push(join(root, pkg.name, 'skills'))
+    }
+    dirs.push(join(piHomeDir(), 'skills'), join(homedir(), '.pi', 'agent', 'skills'))
     const found = new Map()
     for (const dir of dirs) {
       let entries
@@ -431,12 +440,119 @@ function activate(context) {
 
   async function skillContent(session, name) {
     if (!session.skillsCache) session.skillsCache = await loadSkills(currentFolder()).catch(() => [])
-    const skill = session.skillsCache.find(entry => entry.name === name)
+    const skill = session.skillsCache.find(entry => entry.name === name) ||
+      session.skillsCache.find(entry => entry.name.toLowerCase() === String(name).toLowerCase())
     if (!skill) return
     if (!skill.content) {
       try { skill.content = await readFile(skill.path, 'utf8') } catch { return }
     }
     return skill
+  }
+
+  function dshHomeDir() {
+    return join(homedir(), '.deepai-code', 'userdata', 'deepai', 'dsh')
+  }
+
+  async function loadAgentsContext(cwd) {
+    const paths = []
+    const seen = new Set()
+    const add = path => {
+      const key = path.toLowerCase()
+      if (seen.has(key)) return
+      seen.add(key)
+      paths.push(path)
+    }
+    add(join(homedir(), '.agents', 'AGENTS.md'))
+    add(join(piHomeDir(), 'AGENTS.md'))
+    add(join(dshHomeDir(), 'AGENTS.md'))
+    add(join(homedir(), '.pi', 'agent', 'AGENTS.md'))
+    if (cwd) {
+      add(join(cwd, 'AGENTS.md'))
+      add(join(cwd, '.agents', 'AGENTS.md'))
+      add(join(cwd, '.pi', 'AGENTS.md'))
+    }
+    const parts = []
+    let total = 0
+    for (const path of paths) {
+      let content
+      try { content = (await readFile(path, 'utf8')).trim() } catch { continue }
+      if (!content) continue
+      if (content.length > 20000) content = content.slice(0, 20000) + '\n…[tronqué]'
+      if (total + content.length > 60000) break
+      total += content.length
+      parts.push('<agents-md path="' + path.replaceAll('\\', '/') + '">\n' + content + '\n</agents-md>')
+    }
+    return parts.join('\n\n')
+  }
+
+  async function expandSkillMentions(session, text) {
+    if (!text || !session) return text
+    const names = []
+    for (const match of text.matchAll(/(?:^|\s)[/$]([\p{L}\p{N}][\p{L}\p{N}_.-]*)/gu)) {
+      const name = match[1].replace(/[.-]+$/, '')
+      if (name && !names.includes(name)) names.push(name)
+    }
+    if (!names.length) return text
+    let body = text
+    const leading = text.match(/^[/$]([\p{L}\p{N}][\p{L}\p{N}_.-]*)(?:\s+|$)/u)
+    if (leading) {
+      const first = await skillContent(session, leading[1].replace(/[.-]+$/, '')).catch(() => undefined)
+      if (first?.content) body = text.slice(leading[0].length)
+    }
+    const blocks = []
+    const seenSkills = new Set()
+    for (const name of names) {
+      const skill = await skillContent(session, name).catch(() => undefined)
+      if (!skill?.content || seenSkills.has(skill.name)) continue
+      seenSkills.add(skill.name)
+      blocks.push('[Skill: ' + skill.name + ']\n' + skill.content)
+    }
+    return blocks.length ? blocks.join('\n\n') + '\n\n---\n' + body : text
+  }
+
+  async function ensureMcpTools() {
+    if (mcpPromise) return mcpPromise
+    mcpPromise = (async () => {
+      const defs = await loadMcpServers().catch(() => [])
+      if (!defs.length) return mcpToolDefs
+      const cwd = currentFolder() || homedir()
+      const started = await Promise.allSettled(defs.map(async def => {
+        const client = new McpStdioClient(def, { cwd })
+        const tools = await client.start()
+        return { def, client, tools }
+      }))
+      for (const result of started) {
+        if (result.status !== 'fulfilled') continue
+        const { def, client, tools } = result.value
+        for (const tool of tools) {
+          if (!tool?.name) continue
+          const fnName = mcpFunctionName(def.name, tool.name)
+          if (mcpClients.has(fnName)) continue
+          mcpClients.set(fnName, { client, toolName: tool.name })
+          mcpToolDefs.push({
+            type: 'function',
+            function: {
+              name: fnName,
+              description: (tool.description || tool.name) + ' (MCP ' + def.name + ')',
+              parameters: tool.inputSchema && typeof tool.inputSchema === 'object'
+                ? tool.inputSchema
+                : { type: 'object', properties: {} }
+            }
+          })
+        }
+      }
+      return mcpToolDefs
+    })().catch(() => mcpToolDefs)
+    return mcpPromise
+  }
+
+  function closeAllMcp() {
+    for (const { client } of mcpClients.values()) {
+      try { client.close() } catch { /* déjà fermé */ }
+    }
+    mcpClients.clear()
+    mcpToolDefs = []
+    mcpPromise = undefined
   }
 
   async function openDirectPanel() {
@@ -473,6 +589,7 @@ function activate(context) {
       history: [], rows: [], blocks: new Map(), busy: false, pendingQueue: [], taskPaused: false, steerText: undefined
     }
     await restorePiSession(directSession, currentFolder())
+    void ensureMcpTools().catch(() => [])
     commands.executeCommand('setContext', 'pluginDeep.open', true)
     post({ reset: true, connection: 'online', state: directState(), messages: directSession.rows })
   }
@@ -514,13 +631,15 @@ function activate(context) {
     }
   }
 
-  function agentSystemPrompt() {
+  async function agentSystemPrompt() {
     const folder = currentFolder()
+    const context = await loadAgentsContext(folder).catch(() => '')
     return 'You are PluginDeep, a coding agent inside VS Code. ' +
       (folder ? `Workspace folder: ${folder}. ` : 'No workspace folder is open, so file tools are unavailable. ') +
       'Use the provided tools to inspect and change workspace files and run commands when the task needs them. ' +
       'Prefer edit_file for small changes and read_file with offset/limit for large files. ' +
-      'Answer briefly, in the user\'s language.'
+      'Answer briefly, in the user\'s language.' +
+      (context ? '\n\nUser/agent instructions from AGENTS.md files (global locations like ~/.agents and the DeepAI Desktop pi/dsh homes first, then the workspace; they apply to this conversation):\n' + context : '')
   }
 
   function summarizeTool(name, args) {
@@ -612,14 +731,7 @@ function activate(context) {
       markdownHtml: renderMarkdown(text, session.blocks, userId, false), sentAt: Date.now()
     }
     const root = currentFolder()
-    let apiText = text
-    const skillMatch = text.match(/^\/([\w-]+)(?:\s+|$)/)
-    if (skillMatch) {
-      const skill = await skillContent(session, skillMatch[1]).catch(() => undefined)
-      if (skill?.content) {
-        apiText = '[Skill: ' + skill.name + ']\n' + skill.content + '\n\n---\n' + text.slice(skillMatch[0].length)
-      }
-    }
+    const apiText = await expandSkillMentions(session, text).catch(() => text)
     session.rows.push(userRow)
     session.history.push({ role: 'user', content: apiText })
     post({ sent: true, state: directState(), messages: [userRow] })
@@ -629,7 +741,8 @@ function activate(context) {
     session.turnId = turnId
     const turnStart = Date.now()
     await maybeCompact(session)
-    const apiMessages = [{ role: 'system', content: agentSystemPrompt() }, ...session.history]
+    const mcpDefs = await ensureMcpTools().catch(() => mcpToolDefs)
+    const apiMessages = [{ role: 'system', content: await agentSystemPrompt() }, ...session.history]
     let failure
     let lastRow
     let toolOrdinal = 0
@@ -645,10 +758,11 @@ function activate(context) {
             id: steerId, role: 'user', text: steer,
             markdownHtml: renderMarkdown(steer, session.blocks, steerId, false), sentAt: Date.now()
           }
+          const steerApi = await expandSkillMentions(session, steer).catch(() => steer)
           session.rows.push(steerRow)
-          session.history.push({ role: 'user', content: steer })
-          apiMessages.push({ role: 'user', content: steer })
-          if (session.piFile) piAppendEntry(session, piUserEntry(session.piLastId, steer))
+          session.history.push({ role: 'user', content: steerApi })
+          apiMessages.push({ role: 'user', content: steerApi })
+          if (session.piFile) piAppendEntry(session, piUserEntry(session.piLastId, steerApi))
           post({ messages: [steerRow] })
         }
         const assistantId = randomBytes(16).toString('hex')
@@ -663,7 +777,7 @@ function activate(context) {
         let last = 0
         const result = await directClient.chat({
           model: session.model, effort: session.effortId, messages: apiMessages,
-          tools: root ? TOOL_DEFS : undefined, signal: session.abort.signal,
+          tools: [...(root ? TOOL_DEFS : []), ...mcpDefs], signal: session.abort.signal,
           onText: delta => {
             output += delta
             const now = Date.now()
@@ -733,7 +847,10 @@ function activate(context) {
             content = 'Refusé par l’utilisateur.'
             status = 'cancelled'
           } else {
-            content = await executeTool(call.name, args, root, session.abort.signal)
+            const mcp = mcpClients.get(call.name)
+            content = mcp
+              ? await mcp.client.callTool(mcp.toolName, args, session.abort.signal).catch(error => 'Erreur (' + call.name + ') : ' + error.message)
+              : await executeTool(call.name, args, root, session.abort.signal)
             if (call.name === 'run_command') {
               const match = content.match(/^\[code (\S+)\]/)
               if (match && /^\d+$/.test(match[1])) extra.exitCode = Number(match[1])
@@ -897,7 +1014,8 @@ function activate(context) {
         if (!session.skillsCache) session.skillsCache = await loadSkills(currentFolder()).catch(() => [])
         const showSkills = (await desktopSettings()).client.showSkillsInSlashMenu !== false
         const skills = showSkills ? session.skillsCache.map(({ content, ...skill }) => skill) : []
-        return post({ request: data.request, catalog: { skills, commands: [], tools: [] }, editor: [] })
+        const mcpDefs = await ensureMcpTools().catch(() => mcpToolDefs)
+        return post({ request: data.request, catalog: { skills, commands: [], tools: mcpDefs.map(def => def.function.name) }, editor: [] })
       }
       case 'link': {
         if (typeof data.text !== 'string' || data.text.length > 4096) return
@@ -1019,11 +1137,16 @@ function activate(context) {
         if (directSession.busy) {
           if (data.type === 'steer') {
             directSession.steerText = directSession.steerText ? directSession.steerText + '\n' + text : text
-            return post({ state: directState() })
+            return post({ sent: true, state: directState() })
           }
           directSession.pendingQueue ||= []
           directSession.pendingQueue.push({ id: randomBytes(16).toString('hex'), text })
-          return post({ state: directState() })
+          return post({ sent: true, state: directState() })
+        }
+        if (data.type === 'queue' && directSession.taskPaused) {
+          directSession.pendingQueue ||= []
+          directSession.pendingQueue.push({ id: randomBytes(16).toString('hex'), text })
+          return post({ sent: true, state: directState() })
         }
         return directSend(text, data.image)
       }

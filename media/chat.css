@@ -396,10 +396,8 @@ button.mention:hover span { text-decoration:underline }
 #picker.permissions button { padding:7px 9px }
 #picker.permissions .detail { white-space:normal; line-height:1.35 }
 #picker.permissions button[data-mode="full-access"] strong { color:var(--vscode-editorWarning-foreground,#e5b76a) }
-#send,#stop { flex:none; background:var(--vscode-button-background); color:var(--vscode-button-foreground); width:29px; height:29px; border-radius:50% }
-#send:not(:disabled):hover,#stop:not(:disabled):hover { background:var(--vscode-button-hoverBackground) }
-#stop svg { fill:currentColor; stroke:none }
-#stop[data-resume=false] path,#stop[data-resume=true] rect { display:none }
+#send { flex:none; background:var(--vscode-button-background); color:var(--vscode-button-foreground); width:29px; height:29px; border-radius:50% }
+#send:not(:disabled):hover { background:var(--vscode-button-hoverBackground) }
 #send svg { stroke-width:2.3 }
 #mode { position:relative; flex:none; font-size:.91em; padding:5px 8px; border-radius:99px }
 #mode[data-mode="full-access"] { color:var(--vscode-editorWarning-foreground,#e5b76a) }

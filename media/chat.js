@@ -172,37 +172,35 @@ function update() {
     phase[state.phase] || (streaming ? t('Réponse en cours') : executing ? t('Exécution en cours') : t('En attente de ') + (state.activeModel || 'DeepAI'))
   const line = $('#phase')
   if (line.textContent !== status) line.textContent = line.title = status
-  const pause = $('#stop')
-  const resume = state.goalStatus ? state.goalStatus === 'paused' : Boolean(state.taskPaused)
-  pause.hidden = !(state.goalStatus || state.running || resume)
-  pause.disabled = !online || !state.ready || !state.pauseTarget || state.sending
-  pause.dataset.resume = String(resume)
-  pause.title = t(state.goalStatus ? (resume ? 'Reprendre l’objectif' : 'Mettre en pause l’objectif') :
-    (resume ? 'Reprendre la tâche dans ce fil' : 'Mettre en pause en interrompant la génération'))
-  pause.setAttribute('aria-label', pause.title)
   $('#image').hidden = !preview.hasAttribute('src')
   $('#image').disabled = Boolean(state.sending)
   $('#image').title = [t('Retirer l’image'), state.imageHint].filter(Boolean).join('\n')
   const locked = !online || !state.ready || state.sending
   const empty = Boolean(reader) || (!input.textContent.trim() && $('#image').hidden)
-  $('#send').hidden = !state.running && !pause.hidden && empty
+  const paused = Boolean(state.taskPaused)
   const followUp = state.running && state.runId && !locked && !empty
   canSend = {
     send: !state.running && !locked && !empty && state.model && state.project && !state.unavailable,
-    queue: followUp && queueing && state.model && !state.unavailable,
+    queue: !locked && !empty && state.model && !state.unavailable && (paused || (followUp && queueing)),
     steer: followUp && state.phase !== 'queued'
   }
-  $('#send').disabled = state.running ? false : !canSend.send
-  const sendMode = state.running ? 'stop' : 'send'
+  const sendMode = state.running ? 'pause' : paused && empty ? 'resume' : 'send'
+  $('#send').disabled = sendMode === 'send' ? !canSend.send
+    : !online || !state.ready || !state.pauseTarget || state.sending
   if ($('#send').dataset.mode !== sendMode) {
     $('#send').dataset.mode = sendMode
-    $('#send').innerHTML = sendMode === 'stop'
-      ? '<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>'
-      : '<svg viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>'
-    $('#send').title = t(sendMode === 'stop' ? 'Arrêter' : 'Envoyer (Entrée)')
-    $('#send').setAttribute('aria-label', t(sendMode === 'stop' ? 'Arrêter' : 'Envoyer'))
+    $('#send').innerHTML = sendMode === 'pause'
+      ? '<svg viewBox="0 0 24 24"><rect x="7" y="5" width="3.2" height="14" rx="1"/><rect x="13.8" y="5" width="3.2" height="14" rx="1"/></svg>'
+      : sendMode === 'resume'
+        ? '<svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg>'
+        : '<svg viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>'
+    const label = sendMode === 'pause' ? 'Mettre en pause en interrompant la génération'
+      : sendMode === 'resume' ? 'Reprendre la tâche dans ce fil'
+      : paused ? 'Envoyer dans la file (Entrée)' : 'Envoyer (Entrée)'
+    $('#send').title = t(label)
+    $('#send').setAttribute('aria-label', t(label))
   }
-  input.setAttribute('aria-keyshortcuts', state.running && queueing ? 'Enter Control+Enter Meta+Enter' : 'Enter')
+  input.setAttribute('aria-keyshortcuts', (state.running || paused) && queueing ? 'Enter Control+Enter Meta+Enter' : 'Enter')
   $('#project').disabled = !online || state.sending
   $('#model').disabled = $('#thinking').disabled = locked
   $('#mode').disabled = $('#model').disabled || !state.modes?.length
@@ -1431,8 +1429,12 @@ $('#explore').onclick = () => {
   input.focus()
   update()
 }
-$('#send').onclick = () => state.running ? post('stop') : send('send')
-$('#stop').onclick = event => vscode.postMessage({ type: 'pause', target: state.pauseTarget, resume: event.currentTarget.dataset.resume === 'true' })
+$('#send').onclick = () => {
+  if (state.running) return vscode.postMessage({ type: 'pause', target: state.pauseTarget, resume: false })
+  const hasDraft = Boolean(draftText() || attachment?.text || preview.getAttribute('src'))
+  if (state.taskPaused && !hasDraft) return vscode.postMessage({ type: 'pause', target: state.pauseTarget, resume: true })
+  return send(state.taskPaused ? 'queue' : 'send')
+}
 input.onbeforeinput = event => {
   if (state.sending) event.preventDefault()
 }
@@ -1448,7 +1450,7 @@ input.onkeydown = event => {
     : shortcut.includes('cmd') || shortcut.includes('meta') ? event.metaKey : true
   if (!modOk) return
   event.preventDefault()
-  send(state.running ? (!queueing || event.ctrlKey || event.metaKey ? 'steer' : 'queue') : 'send')
+  send(state.running ? (!queueing || event.ctrlKey || event.metaKey ? 'steer' : 'queue') : state.taskPaused ? 'queue' : 'send')
 }
 update()
 post('ready')
