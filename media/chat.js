@@ -883,10 +883,22 @@ function refreshActivity() {
 
 const picker = $('#picker')
 const historyPanel = $('#history')
+const accountMenu = $('#account-menu')
 
 function closeHistory() {
   historyPanel.hidden = true
   historyPanel.replaceChildren()
+}
+
+function closeAccountMenu() {
+  accountMenu.hidden = true
+}
+
+function toggleAccountMenu() {
+  if (!accountMenu.hidden) return closeAccountMenu()
+  $('#switchAccount').textContent = t('Changer de compte')
+  $('#signOut').textContent = t('Se déconnecter')
+  accountMenu.hidden = false
 }
 
 function setHistoryActivity(row, busy) {
@@ -1204,6 +1216,7 @@ for (const [id, render] of [['model', modelMenu], ['thinking', thinkingMenu], ['
 }
 document.addEventListener('pointerdown', e => {
   if (!historyPanel.hidden && !historyPanel.contains(e.target) && !$('#historyButton').contains(e.target)) closeHistory()
+  if (!accountMenu.hidden && !accountMenu.contains(e.target) && !$('#deepaiDirect').contains(e.target)) closeAccountMenu()
   if (!picker.contains(e.target) && !menu?.button?.contains(e.target)) closeMenu()
 })
 picker.addEventListener('focusout', event => {
@@ -1418,7 +1431,9 @@ function send(type) {
   vscode.postMessage({ type, target: state.runId, text, image: preview.getAttribute('src') || undefined })
 }
 $('#project').onclick = () => post('project')
-$('#deepaiDirect').onclick = () => post(directUser ? 'deepaiOpenDirect' : 'deepaiLogin')
+$('#deepaiDirect').onclick = () => directUser ? toggleAccountMenu() : post('deepaiLogin')
+$('#switchAccount').onclick = () => { closeAccountMenu(); post('deepaiSwitchAccount') }
+$('#signOut').onclick = () => { closeAccountMenu(); post('deepaiSignOut') }
 $('#historyButton').onclick = () => post('history')
 $('#newThread').onclick = () => post('newThread')
 $('#file').onclick = () => { attachment = undefined; update(); input.focus() }

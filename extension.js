@@ -12,6 +12,7 @@ const { formatSelection } = require('./helpers')
 const { DEEPAI_SECRET_KEY, parseAccount, startDeepAISignIn } = require('./deepai-auth')
 const { DeepAIClient, defaultEffort, detectMachineFingerprint, effortsForModel, isFreeModel } = require('./deepai-client')
 const { compactionFor, loadDesktopSettings } = require('./desktop-settings')
+const { loadPluginSettings, savePluginSettings } = require('./plugin-settings')
 const { loadMcpServers, mcpFunctionName, McpStdioClient } = require('./mcp-client')
 const english = require('./media/en.json')
 const DIRECT_MODES = ['approval-required', 'auto', 'auto-accept-edits', 'full-access']
@@ -177,6 +178,16 @@ function activate(context) {
     await context.secrets.delete(DEEPAI_SECRET_KEY)
     post({ directAccount: '', reset: true, connection: 'offline', error: 'Compte DeepAI direct supprimé.' })
     return window.showInformationMessage(t('Compte DeepAI direct supprimé de PluginDeep.'))
+  }
+
+  async function deepaiSwitchAccount() {
+    directLogin?.cancel()
+    directLogin = undefined
+    directSession?.abort?.abort()
+    directSession = undefined
+    await context.secrets.delete(DEEPAI_SECRET_KEY)
+    post({ directAccount: '', reset: true, connection: 'connecting' })
+    return deepaiLogin()
   }
 
   async function directAccount() {
@@ -383,23 +394,12 @@ function activate(context) {
 
   let desktopSettingsPromise
   let desktopSettingsCache
-  const pluginSettingsFile = join(homedir(), '.deepai-code', 'userdata', 'plugin-deep', 'settings.json')
   let pluginSettingsCache
-  async function loadPluginSettings() {
-    if (pluginSettingsCache) return pluginSettingsCache
-    try {
-      const raw = JSON.parse(await readFile(pluginSettingsFile, 'utf8'))
-      pluginSettingsCache = raw && typeof raw === 'object' ? raw : {}
-    } catch { pluginSettingsCache = {} }
+  async function ensurePluginSettings() {
+    pluginSettingsCache ??= await loadPluginSettings()
     return pluginSettingsCache
   }
-  async function savePluginSettings() {
-    try {
-      await mkdir(join(homedir(), '.deepai-code', 'userdata', 'plugin-deep'), { recursive: true })
-      await writeFile(pluginSettingsFile, JSON.stringify(pluginSettingsCache, null, 2))
-    } catch { /* la persistance ne doit jamais bloquer */ }
-  }
-  void loadPluginSettings()
+  void ensurePluginSettings()
   function desktopSettings() {
     desktopSettingsPromise ||= loadDesktopSettings()
       .then(settings => { desktopSettingsCache = settings; return settings })
@@ -578,7 +578,7 @@ function activate(context) {
     if (!directSession || (!directSession.pending && !directSession.model)) {
       directSession = { pending: true, models: [], model: undefined, history: [], rows: [], blocks: new Map(), busy: false, pendingQueue: [], taskPaused: false, steerText: undefined }
     }
-    await loadPluginSettings()
+    await ensurePluginSettings()
     if (DIRECT_MODES.includes(pluginSettingsCache?.permissionMode)) {
       directSession.mode = directSession.mode || pluginSettingsCache.permissionMode
     }
@@ -609,7 +609,7 @@ function activate(context) {
       models, model, effortId: defaultEffort(model), mode: 'approval-required',
       history: [], rows: [], blocks: new Map(), busy: false, pendingQueue: [], taskPaused: false, steerText: undefined
     }
-    await loadPluginSettings()
+    await ensurePluginSettings()
     if (!directSession.mode && DIRECT_MODES.includes(pluginSettingsCache?.permissionMode)) {
       directSession.mode = pluginSettingsCache.permissionMode
     }
@@ -963,6 +963,8 @@ function activate(context) {
         return openDirectPanel()
       }
       case 'deepaiLogin': return deepaiLogin()
+      case 'deepaiSwitchAccount': return deepaiSwitchAccount()
+      case 'deepaiSignOut': return deepaiLogout()
       case 'deepaiOpenDirect': return openDirectPanel()
       case 'deepaiModels': return deepaiModels()
       case 'reconnect':
@@ -976,8 +978,7 @@ function activate(context) {
         const session = directSession
         if (!session?.model || session.busy || !DIRECT_MODES.includes(data.text) || session.mode === data.text) return
         session.mode = data.text
-        pluginSettingsCache = { ...pluginSettingsCache, permissionMode: data.text }
-        void savePluginSettings()
+        pluginSettingsCache = await savePluginSettings({ permissionMode: data.text }) || pluginSettingsCache
         return post({ state: directState() })
       }
       case 'files': return suggestFiles(data.text, data.request)

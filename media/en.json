@@ -134,6 +134,8 @@
   "Tâche interrompue.": "Task interrupted.",
   "Aucun modèle connecté.": "No connected models.",
   "Se connecter à DeepAI": "Sign in to DeepAI",
+  "Changer de compte": "Switch account",
+  "Se déconnecter": "Sign out",
   "En cours": "Working",
   "Terminé en {time}": "Worked for {time}",
   "Terminé": "Completed",
