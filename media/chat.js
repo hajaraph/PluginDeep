@@ -735,7 +735,7 @@ function activityRow(step, animate) {
     run.list.insertBefore(row, next || null)
     run.steps.set(id, row)
   }
-  if (row.step && ['type', 'status', 'label', 'detail', 'command', 'toolInput', 'cwd', 'exitCode', 'readOutput', 'output', 'deferredRead'].every(key => row.step[key] === step[key])) return
+  if (row.step && ['type', 'status', 'label', 'detail', 'command', 'toolInput', 'cwd', 'exitCode', 'readOutput', 'output', 'deferredRead', 'runId'].every(key => row.step[key] === step[key])) return
   const previous = row.step
   const live = animate && state.running && runId === state.runId && row === run.list.lastElementChild
   const slide = live && !previous && row.previousElementSibling && toggle.getAttribute('aria-expanded') === 'false'

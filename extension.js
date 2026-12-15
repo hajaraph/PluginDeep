@@ -661,10 +661,13 @@ function activate(context) {
   async function agentSystemPrompt() {
     const folder = currentFolder()
     const context = await loadAgentsContext(folder).catch(() => '')
-    return 'You are PluginDeep, a coding agent inside VS Code. ' +
+    return 'You are Plugin Deep, a coding agent. ' +
       (folder ? `Workspace folder: ${folder}. ` : 'No workspace folder is open, so file tools are unavailable. ') +
       'Use the provided tools to inspect and change workspace files and run commands when the task needs them. ' +
       'Prefer edit_file for small changes and read_file with offset/limit for large files. ' +
+      'Work fast, like Codex: pick the right tool immediately, batch independent tool calls in one reply, ' +
+      'never repeat a tool call you already made with the same arguments, never search for a file whose path you already know, ' +
+      'and when the answer is ready, answer — do not keep exploring. ' +
       'Answer briefly, in the user\'s language.' +
       (context ? '\n\nUser/agent instructions from AGENTS.md files (global locations like ~/.agents and the DeepAI Desktop pi/dsh homes first, then the workspace; they apply to this conversation):\n' + context : '')
   }
@@ -773,6 +776,8 @@ function activate(context) {
     let failure
     let lastRow
     let toolOrdinal = 0
+    let reasoningOrdinal = 0
+    let lastReasoning
     const stepLimit = maxStepsSetting()
     try {
       for (let round = 0; stepLimit <= 0 || round < stepLimit; round++) {
@@ -802,9 +807,36 @@ function activate(context) {
         post({ state: directState(), messages: [assistantRow] })
         let output = ''
         let last = 0
+        // Le raisonnement du modèle apparaît comme une étape « Réflexion »
+        // dans le fil d’activité, au-dessus des outils du tour.
+        const reasoningId = assistantId + ':reasoning'
+        const reasoningStepOrdinal = --reasoningOrdinal
+        let reasoning = ''
+        let reasoningShown = false
+        let reasoningLast = 0
+        const showReasoning = (status, done) => {
+          const detail = reasoning.length > 300 ? reasoning.slice(0, 300) + '…' : reasoning
+          lastReasoning = { id: reasoningId, ordinal: reasoningStepOrdinal, detail }
+          post({ activities: [{
+            id: reasoningId, runId: turnId, ordinal: reasoningStepOrdinal,
+            type: 'reasoning', label: 'Réflexion', detail,
+            status: done ? 'completed' : status
+          }] })
+        }
         const result = await directClient.chat({
           model: session.model, effort: session.effortId, messages: apiMessages,
           tools: [...(root ? TOOL_DEFS : []), ...mcpDefs], signal: session.abort.signal,
+          onReasoning: delta => {
+            reasoning += delta
+            const now = Date.now()
+            if (!reasoningShown) {
+              reasoningShown = true
+              showReasoning('running', false)
+            } else if (now - reasoningLast >= 600) {
+              reasoningLast = now
+              showReasoning('running', false)
+            }
+          },
           onText: delta => {
             output += delta
             const now = Date.now()
@@ -817,6 +849,7 @@ function activate(context) {
           }
         })
         output = result.text || output
+        if (reasoningShown) showReasoning('completed', true)
         session.lastUsageInput = result.usage?.prompt_tokens || session.lastUsageInput
         assistantRow.text = output
         assistantRow.markdownHtml = renderMarkdown(output, session.blocks, assistantId, false)
@@ -839,6 +872,18 @@ function activate(context) {
           type: 'function',
           function: { name: call.name, arguments: call.arguments || '{}' }
         }))
+        // Garde-fou anti-tournant : le même appel d'outil répété 3 fois recadre le modèle.
+        let repeated = 0
+        for (const call of calls) {
+          const key = call.name + '\u0000' + (call.arguments || '{}')
+          const hits = (session.repeatCalls ||= new Map())
+          const count = (hits.get(key) || 0) + 1
+          hits.set(key, count)
+          if (count >= 3) repeated++
+        }
+        if (repeated) {
+          apiMessages.push({ role: 'user', content: t('Tu as répété les mêmes appels d’outils sans progrès. Arrête cette exploration, utilise les résultats déjà obtenus et donne maintenant ta réponse finale.') })
+        }
         const assistantMessage = { role: 'assistant', content: output, tool_calls: toolCalls }
         if (result.reasoning) assistantMessage.reasoning_content = result.reasoning
         apiMessages.push(assistantMessage)
@@ -921,6 +966,9 @@ function activate(context) {
       }
     } catch (error) {
       if (session.abort.signal.aborted || error?.name === 'AbortError') {
+        if (lastRow && lastReasoning) {
+          post({ activities: [{ ...lastReasoning, runId: session.turnId, type: 'reasoning', label: 'Réflexion', status: 'completed' }] })
+        }
         if (lastRow) {
           lastRow.streaming = false
           if (!lastRow.text) lastRow.text = t('Génération interrompue.')

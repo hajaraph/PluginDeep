@@ -20,11 +20,11 @@ const TOOL_DEFS = [
     type: 'function',
     function: {
       name: 'read_file',
-      description: 'Read a text file from the workspace with line numbers. Output is capped: use offset/limit to read large files in slices.',
+      description: 'Read a text file with line numbers. Absolute paths are allowed for agent files (SKILL.md, AGENTS.md, mcp.json under ~/.agents or ~/.pi/agent). Output is capped: when truncated, the last line says how to continue with offset. Never read files through shell commands.',
       parameters: {
         type: 'object',
         properties: {
-          path: { type: 'string', description: 'Workspace-relative file path' },
+          path: { type: 'string', description: 'File path: workspace-relative or absolute' },
           offset: { type: 'integer', minimum: 1, description: 'First line to read (1-based)' },
           limit: { type: 'integer', minimum: 1, maximum: 500, description: 'Max lines to return (default 200)' }
         },
@@ -110,6 +110,17 @@ const TOOL_DEFS = [
   }
 ]
 
+// Lecture autorisée hors du projet : les fichiers des emplacements d'agents
+// IA ( ~/.agents et ~/.pi/agent : skills, AGENTS.md, mcp.json, packages ).
+function readableOutside(root, target) {
+  const normalized = normalize(target).replaceAll('\\', '/').toLowerCase()
+  const rel = relative(root, target).replaceAll('\\', '/')
+  if (!rel || rel === '..' || rel.startsWith('../') || isAbsolute(rel)) {
+    return /(?:^|\/)(?:\.agents|\.pi\/agent)\//.test(normalized)
+  }
+  return false
+}
+
 function resolveInside(root, value) {
   if (typeof value !== 'string' || !value.trim()) throw new Error('Chemin manquant.')
   const target = isAbsolute(value) ? normalize(value) : join(root, value)
@@ -163,7 +174,23 @@ function globToRegExp(pattern) {
 }
 
 async function readFileTool(args, root) {
-  const { target, rel } = resolveInside(root, args.path)
+  let target, rel
+  if (typeof args.path === 'string' && isAbsolute(args.path)) {
+    const normalized = normalize(args.path)
+    try {
+      const inside = resolveInside(root, normalized)
+      target = inside.target
+      rel = inside.rel
+    } catch {
+      if (!readableOutside(root, normalized)) throw new Error('Chemin hors du projet : ' + args.path)
+      target = normalized
+      rel = args.path
+    }
+  } else {
+    const inside = resolveInside(root, args.path)
+    target = inside.target
+    rel = inside.rel
+  }
   const info = await stat(target).catch(() => undefined)
   if (!info?.isFile()) throw new Error('Fichier introuvable : ' + rel)
   if (info.size > 2 * 1024 * 1024) throw new Error('Fichier trop volumineux : ' + rel)
@@ -287,4 +314,4 @@ async function executeTool(name, args, root, signal) {
   }
 }
 
-module.exports = { TOOL_DEFS, TOOL_KIND, executeTool, resolveInside }
+module.exports = { TOOL_DEFS, TOOL_KIND, executeTool, resolveInside, readableOutside }

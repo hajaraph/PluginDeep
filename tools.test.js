@@ -3,7 +3,7 @@ const { mkdtemp, mkdir, readFile, rm, writeFile } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { test } = require('node:test')
-const { executeTool, resolveInside } = require('./tools')
+const { executeTool, resolveInside, readableOutside } = require('./tools')
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'plugindeep-tools-'))
@@ -45,6 +45,26 @@ test('chemins hors projet et fichiers protégés sont refusés', async t => {
   assert.match(await executeTool('read_file', { path: '../secret' }, root), /hors du projet/)
   assert.match(await executeTool('read_file', { path: '.env' }, root), /Fichier protégé/)
   assert.throws(() => resolveInside(root, 'C:/Windows/system.ini'), /hors du projet/)
+})
+
+test('read_file lit un SKILL.md ou AGENTS.md hors projet (skills, packages, mcp.json)', async t => {
+  const root = await fixture(t)
+  const home = await mkdtemp(join(tmpdir(), 'plugindeep-home-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  await mkdir(join(home, '.agents/skills/humanizer'), { recursive: true })
+  await writeFile(join(home, '.agents/skills/humanizer/SKILL.md'), '# Humanizer')
+  await mkdir(join(home, '.agents/packages/ponytail/skills/ponytail'), { recursive: true })
+  await writeFile(join(home, '.agents/packages/ponytail/skills/ponytail/SKILL.md'), '# Ponytail')
+  await writeFile(join(home, '.agents/AGENTS.md'), 'règles')
+  await writeFile(join(home, '.agents/mcp.json'), '{}')
+  await writeFile(join(home, 'secrets.txt'), 'non')
+  const slash = p => p.replaceAll('\\', '/')
+  assert.match(await executeTool('read_file', { path: slash(join(home, '.agents/skills/humanizer/SKILL.md')) }, root), /Humanizer/)
+  assert.match(await executeTool('read_file', { path: slash(join(home, '.agents/packages/ponytail/skills/ponytail/SKILL.md')) }, root), /Ponytail/)
+  assert.match(await executeTool('read_file', { path: slash(join(home, '.agents/AGENTS.md')) }, root), /règles/)
+  assert.match(await executeTool('read_file', { path: slash(join(home, '.agents/mcp.json')) }, root), /\{\}/)
+  assert.match(await executeTool('read_file', { path: slash(join(home, 'secrets.txt')) }, root), /hors du projet/)
+  assert.equal(readableOutside(root, slash(join(home, 'notes.md'))), false)
 })
 
 test('search trouve les occurrences, list_files filtre par glob', async t => {
