@@ -398,13 +398,13 @@ export function activate(context: vscode.ExtensionContext): void {
     const perRequest = Number.parseFloat(model?.theosPerRequest || '')
     const parts = []
     if (Number.isFinite(perRequest)) {
-      parts.push(perRequest === 0 ? t('Gratuit') : `${perRequest} Theos/requête`)
+      parts.push(perRequest === 0 ? t('Gratuit') : `${perRequest} ${t('Theos par requête')}`)
     }
     const perSecond = model?.theosPerSecond
     if (perSecond && typeof perSecond === 'object') {
       for (const [unit, value] of Object.entries(perSecond)) {
         const number = Number.parseFloat(value)
-        if (Number.isFinite(number)) parts.push(`${unit} : ${number} Theos/s`)
+        if (Number.isFinite(number)) parts.push(`${unit} : ${number} ${t('Theos par seconde')}`)
       }
     }
     return parts.join(' · ') || undefined
@@ -412,7 +412,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   function modelCapabilities(model: UpstreamModel): string {
     return [
-      modelSupportsImages(model) && 'Vision', model.reasoning && 'Think',
+      modelSupportsImages(model) && t('Vision'), model.reasoning && t('Réflexion'),
       model.contextWindow && t('Contexte') + ' ' + model.contextWindow.toLocaleString(locale),
       model.maxTokens && t('Sortie') + ' ' + model.maxTokens.toLocaleString(locale)
     ].filter(Boolean).join(' · ')
@@ -455,10 +455,13 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     directOutput.clear()
     directOutput.show(true)
-    directOutput.appendLine(`DeepAI direct — ${models.length} modèle(s) (lane ${clientInstance.lane})`)
+    directOutput.appendLine(`${t('Modèles DeepAI directs')} — ${models.length} · lane ${clientInstance.lane}`)
     for (const model of models) {
-      const efforts = effortsForModel(model).map(effort => effort.label).join(', ') || '—'
-      directOutput.appendLine([model.name || model.id, model.id, modelCapabilities(model), theosCost(model), 'Think ' + efforts].filter(Boolean).join(' · '))
+      const efforts = effortsForModel(model).map(effort => effort.label).join(', ')
+      directOutput.appendLine([
+        model.name || model.id, model.id, modelCapabilities(model), theosCost(model),
+        efforts && t('Réflexion') + ' ' + efforts
+      ].filter(Boolean).join(' · '))
     }
     const picked = await window.showQuickPick(models.map(model => ({
       label: model.name || model.id, description: model.id,

@@ -406,6 +406,14 @@ button.mention:hover span { text-decoration:underline }
 }
 #picker.compact { bottom:41px; width:min(275px,100%); max-height:min(410px,68vh) }
 #picker.compact.models { width:min(365px,100%) }
+#model-search {
+  flex:none; width:calc(100% - 8px); margin:4px 4px 6px; padding:6px 8px;
+  border:1px solid var(--vscode-input-border,var(--vscode-widget-border,var(--border))); border-radius:4px;
+  background:var(--vscode-input-background,var(--vscode-menu-background,var(--glass-base)));
+  color:var(--vscode-input-foreground,var(--vscode-menu-foreground,var(--vscode-foreground))); font:inherit; outline:none
+}
+#model-search:focus { border-color:var(--vscode-focusBorder,var(--vscode-input-border,var(--border))) }
+#model-search::placeholder { color:var(--vscode-input-placeholderForeground,var(--subtle)); opacity:1 }
 #picker.models .detail { white-space:normal; overflow-wrap:anywhere; line-height:1.4 }
 #picker.models #choices button:last-child { border-top:1px solid var(--vscode-widget-border); margin-top:3px }
 #picker.right { left:auto; right:0 }
@@ -439,4 +447,4 @@ button.mention:hover span { text-decoration:underline }
 @media(max-height:410px) { #welcome { padding:10px 0 } .mark { display:none } #prompt { min-height:2em } }
 @media(max-height:480px) { #steps ol { max-height:18vh } }
 @media(prefers-reduced-transparency:reduce) { #composer,#picker { background:var(--glass-base); backdrop-filter:none } }
-@media(forced-colors:active) { button, #composer, #picker { border:1px solid ButtonText; backdrop-filter:none } }
+@media(forced-colors:active) { button, #composer, #picker, #model-search { border:1px solid ButtonText; backdrop-filter:none } }

@@ -1007,6 +1007,7 @@ function closeMenu() {
   clearTimeout(searchTimer)
   menu?.button?.setAttribute('aria-expanded', 'false')
   input.removeAttribute('aria-activedescendant')
+  $('#model-search')?.remove()
   picker.hidden = true
   menu = undefined
   request++
@@ -1014,16 +1015,54 @@ function closeMenu() {
 
 function highlight(index) {
   const items = choices.children
-  if (!items.length) return
+  if (!items.length) {
+    menu.index = -1
+    $('#model-search')?.removeAttribute('aria-activedescendant')
+    if (!menu.button) input.removeAttribute('aria-activedescendant')
+    return
+  }
   items[menu.index]?.classList.remove('active')
   menu.index = (index + items.length) % items.length
   const item = items[menu.index]
   item.classList.add('active')
-  if (!menu.button) input.setAttribute('aria-activedescendant', item.id)
+  const search = $('#model-search')
+  if (search) search.setAttribute('aria-activedescendant', item.id)
+  else if (!menu.button) input.setAttribute('aria-activedescendant', item.id)
   item.scrollIntoView({ block: 'nearest' })
 }
 
+function normalizeSearchText(value) {
+  return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase()
+}
+
 function renderMenu(title, items, empty = t('Aucun résultat')) {
+  menu.title = title
+  menu.items = items
+  menu.empty = empty
+  const searchable = menu.button === $('#model') && items.some(item => item.searchText)
+  let search = $('#model-search')
+  if (searchable && !search) {
+    search = document.createElement('input')
+    search.id = 'model-search'
+    search.type = 'search'
+    search.setAttribute('role', 'combobox')
+    search.setAttribute('aria-controls', 'choices')
+    search.setAttribute('aria-autocomplete', 'list')
+    search.setAttribute('aria-expanded', 'true')
+    search.setAttribute('aria-label', t('Rechercher un modèle'))
+    search.placeholder = t('Rechercher un modèle')
+    search.autocomplete = 'off'
+    search.spellcheck = false
+    search.addEventListener('input', () => {
+      if (menu?.button !== $('#model')) return
+      menu.index = -1
+      renderMenu(menu.title, menu.items, menu.empty)
+    })
+    picker.insertBefore(search, choices)
+  } else if (!searchable && search) {
+    search.remove()
+    search = undefined
+  }
   picker.hidden = false
   picker.classList.remove('thinking')
   picker.removeAttribute('role')
@@ -1036,9 +1075,13 @@ function renderMenu(title, items, empty = t('Aucun résultat')) {
   choices.setAttribute('role', 'listbox')
   choices.setAttribute('aria-labelledby', 'caption')
   choices.removeAttribute('aria-label')
-  $('#caption').textContent = items.length ? title : empty
+  const query = searchable && search ? normalizeSearchText(search.value.trim()) : ''
+  const visibleItems = query
+    ? items.filter(item => normalizeSearchText([item.label, item.note, item.detail, item.searchText].filter(Boolean).join(' ')).includes(query))
+    : items
+  $('#caption').textContent = visibleItems.length ? title : query ? t('Aucun modèle trouvé') : empty
   choices.replaceChildren()
-  items.forEach(({ label, detail, note, checked, run, mode }, i) => {
+  visibleItems.forEach(({ label, detail, note, checked, run, mode }, i) => {
     const button = document.createElement('button')
     button.id = 'choice-' + i
     if (mode) button.dataset.mode = mode
@@ -1073,7 +1116,7 @@ function renderMenu(title, items, empty = t('Aucun résultat')) {
     choices.append(button)
   })
   choices.scrollTop = 0
-  highlight(Math.max(0, items.findIndex(item => item.checked)))
+  highlight(Math.max(0, visibleItems.findIndex(item => item.checked)))
 }
 
 function insert(text, range, suggest = false, mention) {
@@ -1103,6 +1146,7 @@ function modelMenu() {
   const items = state.models.map(({ label, description, cost, capabilities, instanceId, model }) => ({
     label, note: providers.size > 1 ? description : undefined,
     detail: [capabilities, cost].filter(Boolean).join(' · '),
+    searchText: [model, description].filter(Boolean).join(' '),
     checked: state.selected?.instanceId === instanceId && state.selected.model === model,
     run: () => post('model', { instanceId, model })
   }))
@@ -1259,7 +1303,8 @@ for (const [id, render] of [['model', modelMenu], ['thinking', thinkingMenu], ['
     if (id === 'model' && state.modelsExpireAt && state.modelsExpireAt <= Date.now()) post('checkModels')
     button.setAttribute('aria-expanded', 'true')
     render()
-    const target = id === 'thinking' ? $('.thinking-track [aria-pressed=true]') : choices.children[menu.index]
+    const target = id === 'thinking' ? $('.thinking-track [aria-pressed=true]') :
+      id === 'model' ? $('#model-search') : choices.children[menu.index]
     target?.focus()
   }
 }
@@ -1288,6 +1333,26 @@ document.addEventListener('keydown', event => {
       event.preventDefault()
     }
     return
+  }
+  if (event.target === $('#model-search')) {
+    if (key === 'Escape') {
+      const button = menu.button
+      closeMenu()
+      button?.focus()
+      event.preventDefault()
+      return
+    }
+    if (key === 'ArrowDown' || key === 'ArrowUp') {
+      event.preventDefault()
+      highlight((menu.index || 0) + (key === 'ArrowDown' ? 1 : -1))
+      return
+    }
+    if (key === 'Enter') {
+      event.preventDefault()
+      choices.children[menu.index]?.click()
+      return
+    }
+    if (key !== 'Tab') return
   }
   if (key === 'Escape' || (key === 'Tab' && (menu.button || event.shiftKey))) {
     const button = menu.button
