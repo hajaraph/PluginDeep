@@ -61,8 +61,9 @@ test('niveaux Think par famille : capacités Desktop, Max et Extra High seulemen
   // Modèles renommés d'une même famille : le profil familial s'applique sans table d'ids
   assert.deepEqual(effortsForModel({ id: 'gpt-6.3-astra', reasoning: true }).map(e => e.id),
     ['off', 'low', 'medium', 'high'])
-  assert.deepEqual(effortsForModel({ id: 'qwen-4-35b-a3b', reasoning: true }).map(e => e.id),
-    ['low', 'high'])
+  for (const id of ['qwen-4-35b-a3b', 'qwen4-35b-a3b']) {
+    assert.deepEqual(effortsForModel({ id, reasoning: true }).map(e => e.id), ['low', 'high'])
+  }
   assert.deepEqual(effortsForModel({ id: 'glm-5.4', reasoning: true }).map(e => e.id),
     ['low', 'high'])
   assert.equal(isFreeModel({ theosPerRequest: '0' }), true)
@@ -164,7 +165,7 @@ test('Max est envoyé nativement à Muse Ember et converti en xhigh pour DeepSee
   const bodies = []
   const client = new DeepAIClient({
     fetch: async (url, options) => url.endsWith('/theos') ?
-      jsonResponse(200, {}) : (bodies.push(JSON.parse(options.body)), sseResponse([]))
+      jsonResponse(200, {}) : (bodies.push(JSON.parse(options.body)), sseResponse([{ choices: [{ delta: { content: 'OK' } }] }]))
   })
   for (const model of [{ id: 'muse-ember', reasoning: true }, { id: 'deepseek-v4.1-flash', reasoning: true }]) {
     await client.chat({ model, effort: 'max', messages: [{ role: 'user', content: 'salut' }] })
@@ -237,6 +238,7 @@ test('outils : tool_calls streamés assemblés, corps avec tools et historiques 
   assert.equal(first.toolCalls[0].name, 'read_file')
   assert.equal(first.toolCalls[0].arguments, '{"path":"a.js"}')
   assert.equal(corps[0].tool_choice, 'auto')
+  assert.equal(corps[0].parallel_tool_calls, true)
   assert.equal(corps[0].tools[0].function.name, 'read_file')
 
   const history = [
@@ -263,7 +265,7 @@ test('images : envoyées en image_url aux modèles multimodaux, jamais aux autre
   const bodies = []
   const client = new DeepAIClient({
     fetch: async (url, options) => url.endsWith('/theos') ?
-      jsonResponse(200, {}) : (bodies.push(JSON.parse(options.body)), sseResponse([]))
+      jsonResponse(200, {}) : (bodies.push(JSON.parse(options.body)), sseResponse([{ choices: [{ delta: { content: 'OK' } }] }]))
   })
   const image = { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' }
   const user = { role: 'user', content: 'Regarde', images: [image] }
@@ -285,7 +287,7 @@ test('images Responses API : input_image en data URL', async () => {
   const bodies = []
   const client = new DeepAIClient({
     fetch: async (url, options) => url.endsWith('/theos') ?
-      jsonResponse(200, {}) : (bodies.push(JSON.parse(options.body)), sseResponse([]))
+      jsonResponse(200, {}) : (bodies.push(JSON.parse(options.body)), sseResponse([{ type: 'response.output_text.delta', delta: 'OK' }]))
   })
   await client.chat({
     model: { id: 'm1', reasoning: true, input: ['text', 'image'], api: 'openai-responses' },
@@ -303,4 +305,114 @@ test('images Responses API : input_image en data URL', async () => {
     { type: 'input_image', detail: 'auto', image_url: 'data:image/jpeg;base64,AAAA' },
     { type: 'input_text', text: 'Lis' }
   ])
+})
+
+function mockStream(reply) {
+  return new DeepAIClient({
+    fetch: async (url, opts) => url.endsWith('/theos') ? jsonResponse(200, {}) : reply(JSON.parse(opts.body))
+  })
+}
+
+test('SSE : CRLF, CR, LF et UTF-8 découpés octet par octet', async () => {
+  for (const eol of ['\r\n', '\r', '\n']) {
+    const data = [': ok', 'data: {"choices":', 'data: [{"delta":{"content":"été 🎈"}}]}', '', 'data: [DONE]', '', ''].join(eol)
+    const client = mockStream(body => {
+      assert.equal(body.max_completion_tokens, 200)
+      assert.equal(body.temperature, 0)
+      return new Response(new ReadableStream({
+        start(controller) {
+          for (const byte of Buffer.from(data)) controller.enqueue(Uint8Array.of(byte))
+          controller.close()
+        }
+      }))
+    })
+    const result = await client.chat({ model: 'test', maxTokens: 200, temperature: 0 })
+    assert.equal(result.text, 'été 🎈')
+  }
+})
+
+test('SSE : erreurs, sortie vide, arguments invalides et flux interrompu', async () => {
+  for (const [response, code] of [
+    [sseResponse([]), 'empty_response'],
+    [sseResponse(['{']), 'invalid_stream'],
+    [sseResponse([{ error: { code: 'session_busy' } }]), 'session_busy'],
+    [sseResponse([{ choices: [{ delta: { tool_calls: [{ function: { arguments: '{}' } }] } }] }]), 'unnamed_tool_call'],
+    [sseResponse([{ choices: [{ delta: { tool_calls: [{ function: { name: 'read_file', arguments: '{"path":' } }] } }] }]), 'invalid_tool_arguments'],
+    [new Response('data: {"choices":[{"delta":{"content":"début"}}]}\n\n'), 'invalid_stream']
+  ]) {
+    await assert.rejects(mockStream(() => response).chat({ model: 'test' }), { code })
+  }
+  const failed = mockStream(() => sseResponse([{ type: 'response.failed', response: { error: { code: 'email_unverified' } } }]))
+  await assert.rejects(failed.chat({ model: { id: 'test', api: 'openai-responses' } }), { code: 'email_unverified' })
+})
+
+test('aucun appel exécuté après une limite de sortie ou un filtrage', async () => {
+  for (const finish of ['length', 'content_filter']) {
+    const client = mockStream(() => sseResponse([{ choices: [{
+      delta: { content: 'début', tool_calls: [{ function: { name: 'test', arguments: '{}' } }] }, finish_reason: finish
+    }] }]))
+    const result = await client.chat({ model: 'test' })
+    assert.equal(result.text, 'début')
+    assert.equal(result.finish, finish)
+    assert.deepEqual(result.toolCalls, [])
+    const api = mockStream(() => sseResponse([
+      { type: 'response.output_item.added', item: { type: 'function_call', name: 'test' } },
+      { type: 'response.incomplete', response: { incomplete_details: { reason: finish === 'length' ? 'max_output_tokens' : finish } } }
+    ]))
+    const partial = await api.chat({ model: { id: 'test', api: 'openai-responses' } })
+    assert.equal(partial.finish, finish)
+    assert.deepEqual(partial.toolCalls, [])
+  }
+})
+
+test('Responses : résumé et appels parallèles avec arguments fragmentés ou complets', async () => {
+  const item = { type: 'function_call', name: 'test', call_id: 'a', arguments: '{"n":1}' }
+  const client = mockStream(body => {
+    assert.equal(body.parallel_tool_calls, true)
+    assert.equal(body.max_output_tokens, 123)
+    return sseResponse([
+      { type: 'response.reasoning_summary_text.delta', delta: 'résumé' },
+      { type: 'response.output_item.added', output_index: 0, item },
+      { type: 'response.function_call_arguments.delta', output_index: 0, delta: '{"n":' },
+      { type: 'response.function_call_arguments.delta', output_index: 0, delta: '1}' },
+      { type: 'response.function_call_arguments.done', output_index: 0, arguments: item.arguments },
+      { type: 'response.output_item.done', output_index: 0, item },
+      { type: 'response.output_item.done', output_index: 1, item: { ...item, call_id: 'b' } },
+      { type: 'response.completed', response: { usage: { input_tokens: 10 } } }
+    ])
+  })
+  const result = await client.chat({
+    model: { id: 'test', api: 'openai-responses' }, tools: [{ function: { name: 'test' } }], maxTokens: 123
+  })
+  assert.equal(result.reasoning, 'résumé')
+  assert.equal(result.usage.input_tokens, 10)
+  assert.deepEqual(result.toolCalls.map(call => [call.id, call.arguments]), [['a', '{"n":1}'], ['b', '{"n":1}']])
+})
+
+test('session occupée : délai du fournisseur, sans rejouer un flux déjà commencé', async () => {
+  let attempts = 0
+  const client = new DeepAIClient({
+    maxRetries: 2, baseDelayMs: 1,
+    fetch: async () => {
+      attempts++
+      if (attempts === 1) return new Response('{"code":"session_busy"}', { status: 409, headers: { 'retry-after': '0' } })
+      return sseResponse([{ choices: [{ delta: { content: 'texte' } }] }, { error: { code: 'session_busy' } }])
+    }
+  })
+  await assert.rejects(client.chat({ model: 'test' }), { code: 'session_busy' })
+  assert.equal(attempts, 2)
+})
+
+test('quota réseau : préserve la date de renouvellement et ne réessaie pas', async () => {
+  let attempts = 0
+  const refresh = '2030-01-02T00:00:00.000Z'
+  const client = new DeepAIClient({
+    maxRetries: 2, baseDelayMs: 1,
+    fetch: async () => {
+      attempts++
+      return jsonResponse(429, { error: { code: 'network_bound' }, refresh_at: refresh })
+    }
+  })
+  await assert.rejects(client.chat({ model: 'test' }), error => error.refreshAt.toISOString() === refresh)
+  assert.equal(attempts, 1)
 })

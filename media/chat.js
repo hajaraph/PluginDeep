@@ -163,13 +163,17 @@ function update() {
   const phase = { queued: t('En file d’attente'), preparing: t('Préparation'), starting: t('Démarrage'), waiting: t('En attente') }
   const last = $('#messages').lastElementChild
   const streaming = last?.dataset.run === state.runId && last?.getAttribute('aria-busy') === 'true'
-  const executing = run?.activeTools.size || ['running', 'pending', 'waiting'].includes(run?.list.lastElementChild?.dataset.status)
-  const tracking = state.running && !state.pending && !streaming && (!phase[state.phase] || state.phase === 'waiting')
+  const current = run?.list.lastElementChild?.step
+  const thinking = current?.type === 'reasoning' && current.status === 'running'
+  const executing = Boolean(run?.activeTools.size)
+  const tracking = state.running && !state.pending
   const tools = $('#tool-state')
-  tools.firstElementChild.setAttribute('aria-current', String(Boolean(tracking && run?.activeTools.size)))
-  tools.lastElementChild.setAttribute('aria-current', String(Boolean(tracking && !run?.activeTools.size)))
+  tools.firstElementChild.setAttribute('aria-current', String(Boolean(tracking && executing)))
+  tools.querySelector('.think').setAttribute('aria-current', String(Boolean(tracking && thinking)))
+  tools.lastElementChild.setAttribute('aria-current', String(Boolean(tracking && !thinking && !executing && !streaming)))
   const status = state.pending ? t(state.approval ? 'Approbation requise' : 'Votre réponse est attendue') :
-    phase[state.phase] || (streaming ? t('Réponse en cours') : executing ? t('Exécution en cours') : t('En attente de ') + (state.activeModel || 'DeepAI'))
+    thinking ? t('Réflexion en cours') : executing ? t('Exécution en cours') : streaming ? t('Réponse en cours') :
+      phase[state.phase] || t('En attente de ') + (state.activeModel || 'DeepAI')
   const line = $('#phase')
   if (line.textContent !== status) line.textContent = line.title = status
   $('#image').hidden = !preview.hasAttribute('src')
@@ -202,7 +206,7 @@ function update() {
   }
   input.setAttribute('aria-keyshortcuts', (state.running || paused) && queueing ? 'Enter Control+Enter Meta+Enter' : 'Enter')
   $('#project').disabled = !online || state.sending
-  $('#model').disabled = $('#thinking').disabled = locked
+  $('#model').disabled = $('#thinking').disabled = locked || state.running
   $('#mode').disabled = $('#model').disabled || !state.modes?.length
   $('#more').disabled = !online || state.sending
   $('#thinking').hidden = !state.levels?.length
@@ -656,7 +660,12 @@ function renderStep(row, animate, previousStep) {
   const isTool = row.classList.contains('tool-step')
   const caption = document.createElement('span')
   caption.className = 'activity-label'
-  if (path) {
+  if (row.step.type === 'reasoning') {
+    const { effort, tokens, elapsed } = row.step
+    caption.textContent = [
+      'Think', effortLabel(effort), tokens ? tokens + ' tokens' : '', elapsed >= 1000 && duration(elapsed), detail
+    ].filter(Boolean).join(' · ')
+  } else if (path) {
     const file = document.createElement('button')
     file.className = 'file-link'
     file.title = path
@@ -758,6 +767,10 @@ function activityGroup(runId, reply) {
 function activityRow(step, animate) {
   const { id, runId, ordinal } = step
   const run = activityGroup(runId)
+  if (!run.changed) {
+    const list = run.list
+    run.follow = list.scrollHeight - list.clientHeight - list.scrollTop < 24
+  }
   let row = run.steps.get(id)
   if (!row) {
     row = document.createElement('li')
@@ -766,13 +779,13 @@ function activityRow(step, animate) {
     run.list.insertBefore(row, next || null)
     run.steps.set(id, row)
   }
-  if (row.step && ['type', 'toolIcon', 'status', 'label', 'detail', 'command', 'toolInput', 'cwd', 'exitCode', 'readOutput', 'output', 'deferredRead', 'runId'].every(key => row.step[key] === step[key])) return
+  if (row.step && ['type', 'toolIcon', 'status', 'label', 'detail', 'effort', 'tokens', 'elapsed', 'command', 'toolInput', 'cwd', 'exitCode', 'readOutput', 'output', 'deferredRead', 'runId'].every(key => row.step[key] === step[key])) return
   const previous = row.step
   const live = animate && state.running && runId === state.runId && row === run.list.lastElementChild
   const slide = live && !previous && row.previousElementSibling && toggle.getAttribute('aria-expanded') === 'false'
   row.step = step
   const tool = ['command_execution', 'dynamic_tool', 'file_search', 'web_search', 'file_change'].includes(step.type)
-  row.classList.toggle('tool-step', tool)
+  row.classList.toggle('tool-step', tool || step.type === 'reasoning')
   if (tool && step.status === 'running') run.activeTools.add(id)
   else run.activeTools.delete(id)
   renderStep(row, live && !slide && !row.classList.contains('arriving'), previous)
@@ -907,7 +920,7 @@ function refreshActivity() {
     } else run.elapsed?.remove()
     run.list.hidden = !run.steps.size
     if (run.caption.textContent !== count) run.caption.textContent = count
-    if (live && run.changed) followSteps()
+    if (live && run.changed && run.follow) followSteps()
     run.changed = false
   }
 }
@@ -1016,6 +1029,7 @@ function renderMenu(title, items, empty = t('Aucun résultat')) {
   picker.removeAttribute('role')
   picker.removeAttribute('aria-label')
   picker.classList.toggle('compact', Boolean(menu.button))
+  picker.classList.toggle('models', menu.button === $('#model'))
   picker.classList.toggle('permissions', menu.button === $('#mode'))
   picker.classList.toggle('right', menu.button === $('#model') || menu.button === $('#thinking'))
   $('#caption').hidden = false
@@ -1086,12 +1100,14 @@ function insert(text, range, suggest = false, mention) {
 
 function modelMenu() {
   const providers = new Set(state.models.map(m => m.description))
-  renderMenu(t('Choisir un modèle'), state.models.map(({ label, description, cost, instanceId, model }) => ({
+  const items = state.models.map(({ label, description, cost, capabilities, instanceId, model }) => ({
     label, note: providers.size > 1 ? description : undefined,
-    detail: cost,
+    detail: [capabilities, cost].filter(Boolean).join(' · '),
     checked: state.selected?.instanceId === instanceId && state.selected.model === model,
     run: () => post('model', { instanceId, model })
-  })), t('Aucun modèle connecté'))
+  }))
+  if (state.direct) items.push({ label: t('Actualiser les modèles'), run: () => post('refreshModels') })
+  renderMenu(t('Choisir un modèle'), items, t('Aucun modèle connecté'))
 }
 
 function thinkingMenu() {
@@ -1099,7 +1115,7 @@ function thinkingMenu() {
   const index = Math.max(0, levels.findIndex(({ id }) => id === state.effortId))
   picker.hidden = false
   picker.classList.add('compact', 'right', 'thinking')
-  picker.classList.remove('permissions')
+  picker.classList.remove('permissions', 'models')
   picker.setAttribute('role', 'dialog')
   picker.setAttribute('aria-label', t('Niveau de réflexion'))
   $('#caption').hidden = true
@@ -1240,6 +1256,7 @@ for (const [id, render] of [['model', modelMenu], ['thinking', thinkingMenu], ['
     closeMenu()
     if (opened) return
     menu = { button }
+    if (id === 'model' && state.modelsExpireAt && state.modelsExpireAt <= Date.now()) post('checkModels')
     button.setAttribute('aria-expanded', 'true')
     render()
     const target = id === 'thinking' ? $('.thinking-track [aria-pressed=true]') : choices.children[menu.index]
@@ -1395,7 +1412,9 @@ window.addEventListener('message', ({ data }) => {
   if (data.state) {
     if (!state.ready && data.state.ready && document.activeElement === document.body) input.focus()
     if (state.project && state.project !== data.state.project) attachment = undefined
+    const previousExpiry = state.modelsExpireAt
     state = data.state
+    if (menu?.button === $('#model') && state.modelsExpireAt !== previousExpiry) modelMenu()
   }
   if (data.state || data.connection) renderQueue()
   if (data.reset) {

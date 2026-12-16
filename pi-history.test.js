@@ -147,3 +147,19 @@ test('images : les instructions injectées par les anciennes versions sont retir
   const parsedFr = parsePiSession([sessionHeader('id-13', 'd:\\X'), french].map(e => JSON.stringify(e)).join('\n'))
   assert.equal(parsedFr.messages[0].content, 'salut')
 })
+
+test('Pi conserve le contexte total avec le cache et les tokens Think des deux API', () => {
+  for (const [api, usage] of [
+    ['openai-responses', { input_tokens: 90, output_tokens: 15, input_tokens_details: { cached_tokens: 30 }, output_tokens_details: { reasoning_tokens: 6 } }],
+    ['openai-completions', { prompt_tokens: 90, completion_tokens: 15, prompt_tokens_details: { cached_tokens: 30 }, completion_tokens_details: { reasoning_tokens: 6 } }]
+  ]) {
+    const row = piAssistantEntry(null, { modelId: 'test', text: 'ok', usage, api })
+    assert.equal(row.message.api, api)
+    assert.equal(row.message.usage.input, 60)
+    assert.equal(row.message.usage.cacheRead, 30)
+    assert.equal(row.message.usage.reasoning, 6)
+    assert.equal(row.message.usage.totalTokens, 105)
+    const lines = [sessionHeader('test', 'd:\\test'), row].map(x => JSON.stringify(x)).join('\n')
+    assert.equal(parsePiSession(lines).lastUsageInput, 90)
+  }
+})

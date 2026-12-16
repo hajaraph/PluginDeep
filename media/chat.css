@@ -405,6 +405,9 @@ button.mention:hover span { text-decoration:underline }
   box-shadow:0 5px 18px var(--vscode-widget-shadow, #0003); font-size:.94em
 }
 #picker.compact { bottom:41px; width:min(275px,100%); max-height:min(410px,68vh) }
+#picker.compact.models { width:min(365px,100%) }
+#picker.models .detail { white-space:normal; overflow-wrap:anywhere; line-height:1.4 }
+#picker.models #choices button:last-child { border-top:1px solid var(--vscode-widget-border); margin-top:3px }
 #picker.right { left:auto; right:0 }
 #caption { padding:4px 8px; font-size:.94em; color:var(--subtle); overflow-wrap:anywhere }
 #choices { overflow:auto; overscroll-behavior:contain; scrollbar-width:thin }

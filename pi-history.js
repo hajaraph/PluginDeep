@@ -141,7 +141,7 @@ function parsePiSession(text) {
         }
       }
       if (!content && !toolCalls.length) continue
-      if (message.usage?.input) lastUsageInput = message.usage.input
+      if (message.usage) lastUsageInput = contextTokens(message.usage) || lastUsageInput
       const parsed = { role: 'assistant', content }
       if (reasoning) parsed.reasoning_content = reasoning
       if (toolCalls.length) parsed.tool_calls = toolCalls
@@ -171,8 +171,26 @@ function piUserEntry(parentId, text, images = [], displayText) {
   })
 }
 
+function tokenUsage(usage = {}) {
+  const count = n => Number.isSafeInteger(n) && n > 0 ? n : 0
+  const input = count(usage.prompt_tokens ?? usage.input_tokens)
+  const output = count(usage.completion_tokens ?? usage.output_tokens)
+  const details = usage.prompt_tokens_details ?? usage.input_tokens_details
+  const cacheRead = Math.min(input, count(details?.cached_tokens ?? usage.cache_read_input_tokens ?? usage.prompt_cache_hit_tokens))
+  const cacheWrite = Math.min(input - cacheRead, count(details?.cache_write_tokens ?? usage.cache_creation_input_tokens))
+  const reasoning = count(usage.completion_tokens_details?.reasoning_tokens ?? usage.output_tokens_details?.reasoning_tokens)
+  return {
+    input: input - cacheRead - cacheWrite, output, cacheRead, cacheWrite, reasoning,
+    totalTokens: count(usage.total_tokens) || input + output
+  }
+}
+
+function contextTokens(usage) {
+  return (usage.input || 0) + (usage.cacheRead || 0) + (usage.cacheWrite || 0)
+}
+
 function piAssistantEntry(parentId, {
-  text = '', reasoning = '', toolCalls = [], modelId, thinkingLevel, usage, stopReason
+  text = '', reasoning = '', toolCalls = [], modelId, thinkingLevel, usage, stopReason, api = 'openai-completions'
 }) {
   const content = []
   if (reasoning) content.push({ type: 'thinking', thinking: reasoning })
@@ -187,11 +205,9 @@ function piAssistantEntry(parentId, {
   }
   const message = {
     role: 'assistant', content,
-    api: 'openai-completions', provider: 'deepai', model: modelId,
+    api, provider: 'deepai', model: modelId,
     usage: {
-      input: usage?.prompt_tokens || 0, output: usage?.completion_tokens || 0,
-      cacheRead: 0, cacheWrite: 0, reasoning: 0,
-      totalTokens: usage?.total_tokens || ((usage?.prompt_tokens || 0) + (usage?.completion_tokens || 0)),
+      ...tokenUsage(usage || {}),
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
     },
     stopReason: stopReason || (toolCalls.length ? 'toolUse' : 'stop'),
@@ -213,6 +229,7 @@ function piToolResultEntry(parentId, toolCallId, toolName, text, isError, durati
 }
 
 module.exports = {
+  tokenUsage, contextTokens,
   SUMMARY_PREFIX, slugForCwd, piHomeDir, piSessionsDir, newSessionId, newEntryId,
   contentText, imageBlocks, cleanUserText, titleFromContent, stripLegacyImageInstructions,
   sessionHeader, piEntry, parsePiSession, userContent, piUserEntry, piAssistantEntry, piToolResultEntry

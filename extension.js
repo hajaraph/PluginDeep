@@ -6,10 +6,12 @@ const { markdownFileLink, renderMarkdown } = require('./markdown')
 const { projectFiles, fileReference, folderReference, resolveFolderMention, resolveMention } = require('./composer')
 const { getToolContext, TOOL_KIND, executeTool, resolveInside } = require('./tools')
 const { appendFile, mkdir, readdir, readFile, stat, unlink, writeFile } = require('node:fs/promises')
-const { SUMMARY_PREFIX, piSessionsDir, parsePiSession, sessionHeader, newSessionId, piEntry, piUserEntry, piAssistantEntry, piToolResultEntry, titleFromContent } = require('./pi-history')
+const { contextTokens, tokenUsage, SUMMARY_PREFIX, piSessionsDir, parsePiSession, sessionHeader, newSessionId, piEntry, piUserEntry, piAssistantEntry, piToolResultEntry, titleFromContent } = require('./pi-history')
 const { profileForModel, loadAgentsContext, loadSkills, skillCatalog, expandSkillMentions, skillTool, loadSkillBlock } = require('./agent-context')
 const { formatSelection } = require('./helpers')
 const { DEEPAI_SECRET_KEY, parseAccount, startDeepAISignIn } = require('./deepai-auth')
+const { thinkActivity } = require('./think-activity')
+const { ModelCatalog } = require('./model-catalog')
 const { DeepAIClient, defaultEffort, detectMachineFingerprint, effortsForModel, isFreeModel } = require('./deepai-client')
 const { compactionFor, loadDesktopSettings } = require('./desktop-settings')
 const { loadPluginSettings, savePluginSettings } = require('./plugin-settings')
@@ -23,7 +25,7 @@ function activate(context) {
   const locale = /^fr(?:-|$)/i.test(env.language) ? 'fr' : 'en-US'
   const translations = locale === 'fr' ? {} : english
   const t = text => translations[text] ?? text
-  let view, directLogin, directClient, directSession, directOutput, fileIndex
+  let view, directLogin, directClient, modelCatalog, directSession, directOutput, fileIndex
   const mcpCatalogs = new Map()
   let generation = 0
   context.subscriptions.push({ dispose: () => directLogin?.cancel() })
@@ -146,6 +148,7 @@ function activate(context) {
       const account = await session.wait()
       if (directLogin !== session) return
       await context.secrets.store(DEEPAI_SECRET_KEY, JSON.stringify(account))
+      clearDirectAccount()
       window.showInformationMessage(
         t('Connecté directement à DeepAI') +
         (account.username ? ' : ' + account.username : '') + ' — ' + t('clé enregistrée dans le stockage sécurisé de VS Code.'))
@@ -174,12 +177,18 @@ function activate(context) {
       ' — ' + t('clé enregistrée dans le stockage sécurisé de VS Code.'))
   }
 
-  async function deepaiLogout() {
-    directLogin?.cancel()
-    directLogin = undefined
+  function clearDirectAccount() {
     directSession?.abort?.abort()
     directSession = undefined
     directClient?.setApiKey('')
+    directClient = undefined
+    modelCatalog = undefined
+  }
+
+  async function deepaiLogout() {
+    directLogin?.cancel()
+    directLogin = undefined
+    clearDirectAccount()
     await context.secrets.delete(DEEPAI_SECRET_KEY)
     post({ directAccount: '', reset: true, connection: 'offline', error: 'Compte DeepAI direct supprimé.' })
     return window.showInformationMessage(t('Compte DeepAI direct supprimé de PluginDeep.'))
@@ -188,8 +197,7 @@ function activate(context) {
   async function deepaiSwitchAccount() {
     directLogin?.cancel()
     directLogin = undefined
-    directSession?.abort?.abort()
-    directSession = undefined
+    clearDirectAccount()
     await context.secrets.delete(DEEPAI_SECRET_KEY)
     post({ directAccount: '', reset: true, connection: 'connecting' })
     return deepaiLogin()
@@ -212,7 +220,10 @@ function activate(context) {
         maxRetries: retry.enabled === false ? 0 : (retry.maxRetries || 0),
         baseDelayMs: retry.baseDelayMs || 1000
       })
-      directClient.setMachine(await detectMachineFingerprint().catch(() => ''))
+      modelCatalog = new ModelCatalog(directClient, context.globalState, account)
+      const client = directClient
+      client.setMachine(await detectMachineFingerprint().catch(() => ''))
+      if (client !== directClient) return
     }
     directClient.setApiKey(account.apiKey)
     return directClient
@@ -221,33 +232,45 @@ function activate(context) {
   function directErrorMessage(error) {
     switch (error?.code) {
       case 'social_login_required': return t('DeepAI exige un compte connecté via Google ou Apple pour l’inférence. Reconnectez-vous avec Google/Apple.')
-      case 'network_bound': return t('Quota direct DeepAI atteint pour ce réseau. Réessayez plus tard.')
+      case 'network_bound': {
+        const refresh = error.refreshAt
+        if (refresh) return t('Quota réseau atteint. Renouvellement prévu le {date}.').replace('{date}', refresh.toLocaleString(locale))
+        return t('Quota direct DeepAI atteint pour ce réseau. Réessayez plus tard.')
+      }
       case 'check_in_refused': return t('Check-in DeepAI du jour épuisé. La réponse peut venir d’un backend secondaire.')
       case 'lane_version_unsupported': return t('Version DeepAI (lane) refusée. Mettez à jour PluginDeep.')
       case 'machine_required': return t('Empreinte machine introuvable. Définissez DEEPAI_MACHINE_ID puis rouvrez VS Code.')
-      case 'auth_required': case 'invalid_api_key': case 'email_unverified':
+      case 'catalog_unavailable': return t('Impossible de charger les modèles. Aucun catalogue local pour ce compte. Réessayez une fois connecté.')
+      case 'empty_response': return t('Le modèle n’a renvoyé ni texte ni appel d’outil.')
+      case 'invalid_stream': return t('Le flux DeepAI est illisible ou incomplet.')
+      case 'unnamed_tool_call': case 'invalid_tool_arguments': return t('Appel d’outil incomplet. Aucun outil de cette réponse n’a été exécuté.')
+      case 'email_unverified': return t('Vérifiez votre adresse e-mail avant de relancer DeepAI.')
+      case 'auth_required': case 'invalid_api_key':
         return t('Session DeepAI directe invalide. Reconnectez-vous.')
     }
+    if (error?.status === 409 || error?.code === 'session_busy') return t('Une requête DeepAI est déjà en cours. Réessayez après sa fin.')
     if (error?.status === 426) return t('Version DeepAI (lane) refusée. Mettez à jour PluginDeep.')
     return error?.message || t('Requête DeepAI directe impossible.')
   }
 
   function directState() {
     const session = directSession
-    const model = session?.model
+    const unavailable = Boolean(session?.model && !session.models.includes(session.model))
+    const model = unavailable ? undefined : session?.model
     const levels = effortsForModel(model)
     return {
       direct: true,
-      ready: Boolean(model), loading: false,
+      ready: Boolean(session?.model), loading: false,
       sending: false, running: Boolean(session?.busy), runId: session?.turnId,
       phase: session?.busy ? 'waiting' : undefined,
       model: model?.name || model?.id, provider: t('DeepAI direct'),
       project: currentFolder() ? basename(currentFolder()) : t('DeepAI direct'),
       title: t('DeepAI direct'),
-      needsAccount: false, unavailable: false,
+      needsAccount: false, unavailable,
+      modelsExpireAt: modelCatalog?.expires,
       models: (session?.models || []).map(entry => ({
         label: entry.name || entry.id, description: t('DeepAI direct'),
-        cost: theosCost(entry),
+        cost: theosCost(entry), capabilities: modelCapabilities(entry),
         instanceId: 'deepai-direct', model: entry.id
       })),
       selected: model ? { instanceId: 'deepai-direct', model: model.id } : undefined,
@@ -293,15 +316,43 @@ function activate(context) {
     return parts.join(' · ') || undefined
   }
 
-  async function deepaiModels() {
+  function modelCapabilities(model) {
+    return [
+      modelSupportsImages(model) && 'Vision', model.reasoning && 'Think',
+      model.contextWindow && t('Contexte') + ' ' + model.contextWindow.toLocaleString(locale),
+      model.maxTokens && t('Sortie') + ' ' + model.maxTokens.toLocaleString(locale)
+    ].filter(Boolean).join(' · ')
+  }
+
+  async function loadModels(force) {
+    const { models, source } = await modelCatalog.get(force)
+    if (source === 'stale') window.showWarningMessage(t('Catalogue indisponible. Dernière liste connue affichée.'))
+    return applyFavoriteOrder(models, await favoriteModelIds())
+  }
+
+  async function deepaiModels(panelOnly = false) {
     const clientInstance = await ensureDirectClient()
     if (!clientInstance) return
     let models
     try {
-      models = await clientInstance.listModels()
+      models = await loadModels(true)
     } catch (error) {
       return window.showErrorMessage(directErrorMessage(error))
     }
+    if (clientInstance !== directClient) return
+    const session = directSession
+    if (session?.model && !session.busy) {
+      const current = models.find(model => model.id === session.model.id)
+      session.models = models
+      if (current) {
+        session.model = current
+        if (!effortsForModel(current).some(level => level.id === session.effortId)) session.effortId = defaultEffort(current)
+      } else {
+        window.showWarningMessage(t('Le modèle actif a été retiré du catalogue. Choisissez un autre modèle.'))
+      }
+      post({ state: directState() })
+    }
+    if (panelOnly === true) return
     if (!directOutput) {
       directOutput = window.createOutputChannel('PluginDeep Direct')
       context.subscriptions.push(directOutput)
@@ -311,16 +362,14 @@ function activate(context) {
     directOutput.appendLine(`DeepAI direct — ${models.length} modèle(s) (lane ${clientInstance.lane})`)
     for (const model of models) {
       const efforts = effortsForModel(model).map(effort => effort.label).join(', ') || '—'
-      directOutput.appendLine(`• ${model.name || model.id} (${model.id}) — contexte ${model.contextWindow || '?'}${isFreeModel(model) ? ' — gratuit' : model.premier ? ' — premier' : ''}${theosCost(model) ? ' — ' + theosCost(model) : ''} — Think : ${efforts}`)
+      directOutput.appendLine([model.name || model.id, model.id, modelCapabilities(model), theosCost(model), 'Think ' + efforts].filter(Boolean).join(' · '))
     }
     const picked = await window.showQuickPick(models.map(model => ({
       label: model.name || model.id, description: model.id,
-      detail: `${model.contextWindow || '?'} tokens · Think : ${effortsForModel(model).map(effort => effort.label).join(', ') || '—'}${theosCost(model) ? ' · ' + theosCost(model) : ''}`,
+      detail: [modelCapabilities(model), theosCost(model)].filter(Boolean).join(' · '),
       model
     })), { title: t('Modèles DeepAI directs'), placeHolder: t('Choisissez un modèle') })
-    if (picked) {
-      window.showInformationMessage(`${picked.model.name || picked.model.id} — Think : ${effortsForModel(picked.model).map(effort => effort.label).join(', ') || t('aucun')}`)
-    }
+    if (picked && session === directSession) setDirectModel({ model: picked.model.id })
   }
 
   function maxStepsSetting() {
@@ -490,33 +539,28 @@ function activate(context) {
   async function openDirectPanel() {
     const clientInstance = await ensureDirectClient()
     if (!clientInstance) return
-    if (!directSession || (!directSession.pending && !directSession.model)) {
+    if (directSession?.model) return commands.executeCommand('pluginDeep.chat.focus')
+    if (!directSession?.pending) {
       directSession = { pending: true, models: [], model: undefined, history: [], rows: [], blocks: new Map(), busy: false, pendingQueue: [], taskPaused: false, steerText: undefined }
     }
     await ensurePluginSettings()
-    if (DIRECT_MODES.includes(pluginSettingsCache?.permissionMode)) {
-      directSession.mode = directSession.mode || pluginSettingsCache.permissionMode
-    }
+    if (clientInstance !== directClient) return
     await commands.executeCommand('pluginDeep.chat.focus')
     disconnect()
     const id = generation
     post({ connection: 'connecting' })
     let models
     try {
-      models = await clientInstance.listModels()
+      models = await loadModels(false)
     } catch (error) {
-      if (generation !== id) return
+      if (generation !== id || clientInstance !== directClient) return
       directSession = undefined
       post({ connection: 'offline', error: directErrorMessage(error) })
       return window.showErrorMessage(directErrorMessage(error))
     }
-    if (generation !== id) return
-    if (!models.length) {
-      directSession = undefined
-      return post({ connection: 'offline', error: t('Aucun modèle DeepAI reçu.') })
-    }
-    models = applyFavoriteOrder(models, await favoriteModelIds())
+    if (generation !== id || clientInstance !== directClient) return
     const preferredIds = (await desktopSettings()).client.preferredModelIds || []
+    if (generation !== id || clientInstance !== directClient) return
     const preferred = preferredIds.map(id => models.find(entry => entry.id === id)).find(Boolean)
     const model = preferred || models.find(entry => entry.reasoning && isFreeModel(entry)) ||
       models.find(entry => entry.reasoning) || models[0]
@@ -524,11 +568,8 @@ function activate(context) {
       models, model, effortId: defaultEffort(model), mode: 'approval-required',
       history: [], rows: [], blocks: new Map(), busy: false, pendingQueue: [], taskPaused: false, steerText: undefined
     }
-    await ensurePluginSettings()
-    if (!directSession.mode && DIRECT_MODES.includes(pluginSettingsCache?.permissionMode)) {
-      directSession.mode = pluginSettingsCache.permissionMode
-    }
     await restorePiSession(directSession, currentFolder())
+    if (generation !== id || clientInstance !== directClient) return
     void ensureMcpTools(currentFolder(), profileForModel(directSession.model))
     commands.executeCommand('setContext', 'pluginDeep.open', true)
     post({ reset: true, connection: 'online', state: directState(), messages: directSession.rows })
@@ -636,7 +677,7 @@ function activate(context) {
         messages: [{ role: 'user', content: 'Résume en français, de façon compacte mais fidèle (objectifs, décisions, fichiers modifiés, tâches restantes), cette conversation...\n\n' + transcript }]
       })
       const summary = String(result?.text || '').trim()
-      if (!summary) return
+      if (!summary || result.finish === 'length' || result.finish === 'content_filter') return
       session.history = [{ role: 'user', content: SUMMARY_PREFIX + '\n' + summary }, ...kept]
       const keptIds = (session.piMessageIds || []).slice(split)
       if (session.piFile) {
@@ -682,6 +723,7 @@ function activate(context) {
   async function directSend(text, image) {
     const session = directSession
     if (!session?.model || session.busy || !text || !directClient) return
+    if (!session.models.includes(session.model)) return post({ error: t('Le modèle actif a été retiré du catalogue. Choisissez un autre modèle.') })
     const images = image ? parseImageAttachment(image) : []
     if (image && !images.length) return post({ error: t('Image invalide. Formats acceptés : PNG, JPEG, WebP ou GIF, 10 Mo maximum.') })
     if (images.length && !modelSupportsImages(session.model)) {
@@ -693,50 +735,51 @@ function activate(context) {
     session.repeatCalls = new Map()
     const historyStart = session.history.length
     const rowsStart = session.rows.length
+    const turnId = randomBytes(16).toString('hex')
+    session.turnId = turnId
+    const turnStart = Date.now()
     const userId = randomBytes(16).toString('hex')
     const userRow = {
-      id: userId, role: 'user', text,
+      id: userId, runId: turnId, role: 'user', text,
       markdownHtml: renderMarkdown(text, session.blocks, userId, false), sentAt: Date.now(),
       ...(images.length ? {
         images: images.map((item, index) => ({ id: userId + ':' + index, name: item.name }))
       } : {})
     }
-    const root = currentFolder()
-    const profile = profileForModel(session.model)
-    const skills = await sessionSkills(session, root, profile)
-    const userText = await expandSkillMentions(skills, text, profile)
-    session.rows.push(userRow)
-    const apiImages = images.map(({ data, mimeType }) => ({ type: 'image', data, mimeType }))
-    if (apiImages.length) (session.previewImages ||= new Map()).set(userId, apiImages)
-    session.history.push({ role: 'user', content: userText, displayText: text, ...(apiImages.length ? { images: apiImages } : {}) })
-    post({ sent: true, state: directState(), messages: [userRow] })
-    await piEnsureSession(session, root)
-    if (session.piFile) piAppendEntry(session, piUserEntry(session.piLastId, userText, apiImages, text))
-    const turnId = randomBytes(16).toString('hex')
-    session.turnId = turnId
-    const turnStart = Date.now()
-    await maybeCompact(session)
-    const [catalog, localTools] = await Promise.all([
-      ensureMcpTools(root, profile),
-      root ? getToolContext() : { defs: [] }
-    ])
-    const mcp = mcpTurn(catalog, text)
-    const hasSkillTool = profile === 'dsh' && skills.some(skill => !skill.manual)
-    const apiMessages = [{ role: 'system', content: await agentSystemPrompt(root, localTools.guidance, skills, profile) }, ...session.history]
-    if (apiImages.length) {
-      const last = apiMessages[apiMessages.length - 1]
-      apiMessages[apiMessages.length - 1] = {
-        ...last,
-        content: String(last.content || '') + '\n\n' + t('Lis directement l’image jointe, sans chercher de fichier ni lancer de script ou d’outil pour la lire. Si tu ne vois pas l’image, signale-le.')
-      }
-    }
     let failure
     let lastRow
-    let toolOrdinal = 0
-    let reasoningOrdinal = 0
-    let lastReasoning
+    let stepOrdinal = 0
+    let finishThink
     const stepLimit = maxStepsSetting()
     try {
+      const root = currentFolder()
+      const profile = profileForModel(session.model)
+      const skills = await sessionSkills(session, root, profile)
+      const userText = await expandSkillMentions(skills, text, profile)
+      if (session !== directSession) return
+      session.rows.push(userRow)
+      const apiImages = images.map(({ data, mimeType }) => ({ type: 'image', data, mimeType }))
+      if (apiImages.length) (session.previewImages ||= new Map()).set(userId, apiImages)
+      session.history.push({ role: 'user', content: userText, displayText: text, ...(apiImages.length ? { images: apiImages } : {}) })
+      post({ sent: true, state: directState(), messages: [userRow] })
+      await piEnsureSession(session, root)
+      if (session.piFile) piAppendEntry(session, piUserEntry(session.piLastId, userText, apiImages, text))
+      await maybeCompact(session)
+      const [catalog, localTools] = await Promise.all([
+        ensureMcpTools(root, profile),
+        root ? getToolContext() : { defs: [] }
+      ])
+      const mcp = mcpTurn(catalog, text)
+      const hasSkillTool = profile === 'dsh' && skills.some(skill => !skill.manual)
+      const apiMessages = [{ role: 'system', content: await agentSystemPrompt(root, localTools.guidance, skills, profile) }, ...session.history]
+      if (apiImages.length) {
+        const last = apiMessages[apiMessages.length - 1]
+        apiMessages[apiMessages.length - 1] = {
+          ...last,
+          content: String(last.content || '') + '\n\n' + t('Lis directement l’image jointe, sans chercher de fichier ni lancer de script ou d’outil pour la lire. Si tu ne vois pas l’image, signale-le.')
+        }
+      }
+      if (session !== directSession) return
       for (let round = 0; stepLimit <= 0 || round < stepLimit; round++) {
         if (session.abort.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' })
         if (session.steerText) {
@@ -764,37 +807,21 @@ function activate(context) {
         post({ state: directState(), messages: [assistantRow] })
         let output = ''
         let last = 0
-        // Le raisonnement du modèle apparaît comme une étape « Réflexion »
-        // dans le fil d’activité, au-dessus des outils du tour.
-        const reasoningId = assistantId + ':reasoning'
-        const reasoningStepOrdinal = --reasoningOrdinal
-        let reasoning = ''
-        let reasoningShown = false
-        let reasoningLast = 0
-        const showReasoning = (status, done) => {
-          const detail = reasoning.length > 300 ? reasoning.slice(0, 300) + '…' : reasoning
-          lastReasoning = { id: reasoningId, ordinal: reasoningStepOrdinal, detail }
-          post({ activities: [{
-            id: reasoningId, runId: turnId, ordinal: reasoningStepOrdinal,
-            type: 'reasoning', label: 'Réflexion', detail,
-            status: done ? 'completed' : status
-          }] })
-        }
+        const effort = session.effortId
+        const think = thinkActivity({
+          id: assistantId + ':reasoning', runId: turnId,
+          effort: effort !== 'off' ? effortsForModel(session.model).find(level => level.id === effort)?.label : undefined,
+          nextOrdinal: () => stepOrdinal++,
+          emit: step => post({ activities: [step] })
+        })
+        finishThink = think.finish
         const result = await directClient.chat({
-          model: session.model, effort: session.effortId, messages: apiMessages,
+          model: session.model, effort, messages: apiMessages,
           tools: [...localTools.defs, ...(hasSkillTool ? [skillTool] : []), ...mcp.defs], signal: session.abort.signal,
-          onReasoning: delta => {
-            reasoning += delta
-            const now = Date.now()
-            if (!reasoningShown) {
-              reasoningShown = true
-              showReasoning('running', false)
-            } else if (now - reasoningLast >= 600) {
-              reasoningLast = now
-              showReasoning('running', false)
-            }
-          },
+          onReasoning: delta => think.preview(session.model.api === 'openai-responses' ? delta : undefined),
+          onToolCall: () => think.finish(),
           onText: delta => {
+            think.finish()
             output += delta
             const now = Date.now()
             if (now - last >= 80) {
@@ -806,15 +833,24 @@ function activate(context) {
           }
         })
         output = result.text || output
-        if (reasoningShown) showReasoning('completed', true)
-        session.lastUsageInput = result.usage?.prompt_tokens || session.lastUsageInput
+        const usage = tokenUsage(result.usage || {})
+        think.finish('completed', usage.reasoning)
+        finishThink = undefined
+        session.lastUsageInput = contextTokens(usage) || session.lastUsageInput
+        const incomplete = result.finish === 'length' || result.finish === 'content_filter'
+        if (incomplete) {
+          const notice = result.finish === 'length'
+            ? t('Réponse interrompue à la limite de sortie du modèle.')
+            : t('Réponse interrompue par le filtre du fournisseur.')
+          output = [output, notice].filter(Boolean).join('\n\n')
+        }
         post({ state: directState() })
         assistantRow.text = output
         assistantRow.markdownHtml = renderMarkdown(output, session.blocks, assistantId, false)
         assistantRow.streaming = false
         const calls = (result.toolCalls || []).filter(call => call.name)
         if (!calls.length) {
-          if (apiImages.length && !session.imageRetried && deniedImage(output)) {
+          if (!incomplete && apiImages.length && !session.imageRetried && deniedImage(output)) {
             session.imageRetried = true
             assistantRow.text = ''
             assistantRow.markdownHtml = ''
@@ -830,7 +866,7 @@ function activate(context) {
             piAppendEntry(session, piAssistantEntry(session.piLastId, {
               text: output, reasoning: result.reasoning || '', toolCalls: [],
               modelId: session.model.id, thinkingLevel: session.effortId,
-              usage: result.usage, stopReason: 'stop'
+              api: session.model.api, usage: result.usage, stopReason: incomplete ? (result.finish === 'length' ? 'length' : 'error') : 'stop'
             }))
           }
           if (output) session.history.push({ role: 'assistant', content: output })
@@ -872,14 +908,13 @@ function activate(context) {
           piAppendEntry(session, piAssistantEntry(session.piLastId, {
             text: output, reasoning: result.reasoning || '', toolCalls: calls,
             modelId: session.model.id, thinkingLevel: session.effortId,
-            usage: result.usage, stopReason: 'toolUse'
+            api: session.model.api, usage: result.usage, stopReason: 'toolUse'
           }))
         }
         for (let i = 0; i < calls.length; i++) {
           const call = calls[i]
-          let args = {}
-          try { args = JSON.parse(call.arguments || '{}') } catch { args = {} }
-          const ordinal = toolOrdinal++
+          const args = JSON.parse(call.arguments || '{}')
+          const ordinal = stepOrdinal++
           const step = {
             id: turnId + ':' + ordinal, runId: turnId, ordinal,
             ...stepFor(call.name, args, root)
@@ -944,7 +979,7 @@ function activate(context) {
           session.history.push({ role: 'assistant', content: note })
           if (session.piFile) {
             piAppendEntry(session, piAssistantEntry(session.piLastId, {
-              text: note, toolCalls: [], modelId: session.model.id,
+              text: note, toolCalls: [], modelId: session.model.id, api: session.model.api,
               thinkingLevel: session.effortId, stopReason: 'stop'
             }))
           }
@@ -952,10 +987,9 @@ function activate(context) {
         }
       }
     } catch (error) {
+      if (session !== directSession) return
       if (session.abort.signal.aborted || error?.name === 'AbortError') {
-        if (lastRow && lastReasoning) {
-          post({ activities: [{ ...lastReasoning, runId: session.turnId, type: 'reasoning', label: 'Réflexion', status: 'completed' }] })
-        }
+        finishThink?.('interrupted')
         if (lastRow) {
           lastRow.streaming = false
           if (!lastRow.text) lastRow.text = t('Génération interrompue.')
@@ -963,8 +997,9 @@ function activate(context) {
           post({ messages: [{ ...lastRow }] })
         }
       } else {
+        finishThink?.('failed')
         failure = directErrorMessage(error)
-        session.history.length = historyStart
+        session.history.length = Math.min(historyStart, session.history.length)
         session.rows.length = rowsStart
       }
     }
@@ -1004,6 +1039,10 @@ function activate(context) {
       case 'deepaiSignOut': return deepaiLogout()
       case 'deepaiOpenDirect': return openDirectPanel()
       case 'deepaiModels': return deepaiModels()
+      case 'refreshModels': return deepaiModels(true)
+      case 'checkModels':
+        if (directSession?.model && !directSession.busy && modelCatalog?.expires <= Date.now()) return deepaiModels(true)
+        return
       case 'reconnect':
         if (directSession?.model) {
           return post({ reset: true, connection: 'online', state: directState(), messages: directSession.rows || [] })

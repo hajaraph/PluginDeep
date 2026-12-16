@@ -1,0 +1,56 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const { thinkActivity } = require('./think-activity')
+
+function timeline() {
+  const events = []
+  let ordinal = 0
+  const nextOrdinal = () => ordinal++
+  return {
+    events,
+    tool: () => events.push({ ordinal: nextOrdinal(), label: 'read_file', status: 'running' }),
+    start: effort => thinkActivity({
+      id: String(ordinal), runId: 'test', nextOrdinal, effort, emit: step => events.push(step)
+    })
+  }
+}
+
+test('Think et les outils partagent la chronologie, même sans résumé du modèle', () => {
+  const { events, tool, start } = timeline()
+  const first = start('High')
+  first.finish()
+  first.finish('completed', 75)
+  tool()
+  const second = start('Low')
+  second.preview('Résumé')
+  second.finish('interrupted')
+  const steps = [...new Map(events.map(step => [step.ordinal, step])).values()]
+  assert.deepEqual(steps.map(step => step.label), ['Think', 'read_file', 'Think'])
+  assert.equal(steps[0].tokens, 75)
+  assert.equal(steps[0].status, 'completed')
+  assert.equal(steps[2].detail, 'Résumé')
+  assert.equal(steps[2].status, 'interrupted')
+})
+
+test('sans effort ni signal du modèle, aucune étape Think n’est créée', () => {
+  const { events, start } = timeline()
+  start().finish()
+  assert.deepEqual(events, [])
+  const think = start()
+  think.preview()
+  assert.equal(events[0].status, 'running')
+  think.finish('failed')
+  assert.equal(events[1].status, 'failed')
+})
+
+test('le résumé reste borné et la fin est unique pendant le flux de texte', () => {
+  const { events, start } = timeline()
+  const think = start('High')
+  think.preview('a'.repeat(500))
+  think.preview('fin')
+  think.finish()
+  think.finish()
+  assert.equal(events.at(-1).detail.length, 300)
+  assert.ok(events.at(-1).detail.endsWith('fin'))
+  assert.equal(events.filter(step => step.status === 'completed').length, 1)
+})

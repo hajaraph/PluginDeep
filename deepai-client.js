@@ -2,6 +2,7 @@ const { execFile } = require('node:child_process')
 const { createHash, randomBytes } = require('node:crypto')
 const { readFile } = require('node:fs/promises')
 const { promisify } = require('node:util')
+const { setTimeout: delay } = require('node:timers/promises')
 const { modelUrl } = require('./deepai-auth')
 
 const execFileAsync = promisify(execFile)
@@ -62,7 +63,7 @@ function thinkingLevelMap(model) {
   const id = model?.id
   if (typeof id !== 'string' || !id) return {}
   if (Object.hasOwn(THINKING_EXACT, id)) return THINKING_EXACT[id]
-  const lower = id.toLowerCase()
+  const lower = id.toLowerCase().replace(/^qwen(?=\d)/, 'qwen-')
   for (const family of THINKING_FAMILIES) {
     if (lower.startsWith(family.prefix)) return family.map
   }
@@ -78,6 +79,35 @@ const DESKTOP_CHAT_KEYS = new Set([
 
 const DEFAULT_SYSTEM_PROMPT = "You are a helpful AI assistant. Answer the user's request directly."
 
+// Les séparateurs CRLF et les caractères UTF-8 peuvent chevaucher deux paquets.
+async function* sseEvents(stream) {
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let data = []
+  let event = ''
+  let afterCR = false
+  for await (const chunk of stream) {
+    let text = decoder.decode(chunk, { stream: true })
+    if (!text) continue
+    if (afterCR && text.startsWith('\n')) text = text.slice(1)
+    afterCR = text.endsWith('\r')
+    const lines = (buffer + text).split(/\r\n|\r|\n/)
+    buffer = lines.pop()
+    for (const line of lines) {
+      if (line.startsWith('data:')) data.push(line.slice(5).trimStart())
+      else if (line.startsWith('event:')) event = line.slice(6).trim()
+      else if (!line) {
+        if (data.length) yield { event, data: data.join('\n') }
+        event = ''
+        data = []
+      }
+    }
+  }
+  buffer += decoder.decode()
+  if (buffer.startsWith('data:')) data.push(buffer.slice(5).trimStart())
+  if (data.length) yield { event, data: data.join('\n') }
+}
+
 class UpstreamError extends Error {
   constructor(status, code, message, body = '') {
     super(message)
@@ -85,6 +115,14 @@ class UpstreamError extends Error {
     this.status = status
     this.code = code
     this.body = body
+    if (code === 'network_bound') {
+      try {
+        const payload = JSON.parse(body)
+        const at = payload.error?.refresh_at ?? payload.refresh_at ?? payload.refreshAt
+        const date = new Date(typeof at === 'number' && at < 1e12 ? at * 1000 : at)
+        if (at && Number.isFinite(date.getTime())) this.refreshAt = date
+      } catch { /* date facultative */ }
+    }
   }
 
   get laneUnsupported() { return this.status === 426 || this.code === 'lane_version_unsupported' }
@@ -164,8 +202,8 @@ function normalizeModel(raw) {
     name: typeof raw.name === 'string' && raw.name ? raw.name : id,
     reasoning: raw.reasoning === true,
     input: Array.isArray(raw.input) ? raw.input.filter(value => typeof value === 'string') : [],
-    contextWindow: typeof raw.contextWindow === 'number' ? raw.contextWindow : undefined,
-    maxTokens: typeof raw.maxTokens === 'number' ? raw.maxTokens : undefined,
+    contextWindow: Number.isSafeInteger(raw.contextWindow) && raw.contextWindow > 0 ? raw.contextWindow : 131072,
+    maxTokens: Number.isSafeInteger(raw.maxTokens) && raw.maxTokens > 0 ? raw.maxTokens : 32768,
     premier: raw.premier === true,
     ...(raw.harness === 'deepseek' ? { harness: 'deepseek' } : {}),
     api: typeof raw.api === 'string' ? raw.api : undefined,
@@ -310,10 +348,16 @@ class DeepAIClient {
 
   async #toError(response, operation) {
     const body = await response.text().catch(() => '')
-    return new UpstreamError(
+    const error = new UpstreamError(
       response.status, errorCodeOf(body),
       `${operation} refusé (HTTP ${response.status})${errorMessageOf(body) ? ' : ' + errorMessageOf(body) : ''}`,
       body)
+    const retryAfter = response.headers?.get('retry-after')
+    if (retryAfter) {
+      const ms = /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now()
+      if (Number.isFinite(ms) && ms >= 0) error.retryAfterMs = ms
+    }
+    return error
   }
 
   async #fetchModelsOnce(signal) {
@@ -514,43 +558,50 @@ class DeepAIClient {
   }
 
   async #readSse(response, endpoint, handlers) {
-    const decoder = new TextDecoder()
-    let buffer = ''
     const streamedArgs = new Set()
-    const dispatch = raw => {
-      const data = raw.split('\n')
-        .filter(line => line.startsWith('data:'))
-        .map(line => line.slice(5).trim())
-        .join('\n')
-      if (!data || data === '[DONE]') return
+    for await (const { event, data } of sseEvents(response.body)) {
+      if (data.trim() === '[DONE]') return true
+      if (!data.trim()) continue
       let frame
-      try { frame = JSON.parse(data) } catch { return }
+      try { frame = JSON.parse(data) } catch {
+        throw new UpstreamError(200, 'invalid_stream', 'Événement DeepAI illisible.')
+      }
+      const type = frame?.type || event
+      if (frame?.error || type === 'error' || type === 'response.failed') {
+        const error = frame?.error || frame?.response?.error || frame
+        throw new UpstreamError(200, error?.code || 'stream_error', error?.message || 'Erreur dans le flux DeepAI.', data)
+      }
+      if (!frame || typeof frame !== 'object') continue
       if (endpoint === 'responses') {
-        if (frame.type === 'response.output_text.delta' && typeof frame.delta === 'string') {
+        if (type === 'response.output_text.delta' && typeof frame.delta === 'string') {
           handlers.onText?.(frame.delta)
-        } else if (frame.type === 'response.reasoning_summary_text.delta' && typeof frame.delta === 'string') {
+        } else if (type === 'response.reasoning_summary_text.delta' && typeof frame.delta === 'string') {
           handlers.onReasoning?.(frame.delta)
-        } else if (frame.type === 'response.output_item.added' && frame.item?.type === 'function_call') {
+        } else if (type === 'response.output_item.added' && frame.item?.type === 'function_call') {
           handlers.onToolCall?.({
             index: frame.output_index || 0,
             id: frame.item.call_id || frame.item.id || '',
             name: frame.item.name || '', args: ''
           })
-        } else if (frame.type === 'response.function_call_arguments.delta' && typeof frame.delta === 'string') {
+        } else if (type === 'response.function_call_arguments.delta' && typeof frame.delta === 'string') {
           streamedArgs.add(frame.output_index || 0)
           handlers.onToolCall?.({ index: frame.output_index || 0, id: '', name: '', args: frame.delta })
-        } else if (frame.type === 'response.output_item.done' && frame.item?.type === 'function_call' &&
-          !streamedArgs.has(frame.output_index || 0) &&
-          typeof frame.item.arguments === 'string' && frame.item.arguments) {
+        } else if (type === 'response.function_call_arguments.done' && typeof frame.arguments === 'string') {
+          const index = frame.output_index || 0
+          streamedArgs.add(index)
+          handlers.onToolCall?.({ index, id: '', name: frame.name || '', args: frame.arguments, complete: true })
+        } else if (type === 'response.output_item.done' && frame.item?.type === 'function_call') {
           handlers.onToolCall?.({
             index: frame.output_index || 0,
             id: frame.item.call_id || frame.item.id || '', name: frame.item.name || '',
-            args: frame.item.arguments
+            args: streamedArgs.has(frame.output_index || 0) ? '' : frame.item.arguments || ''
           })
-        } else if (frame.type === 'response.completed') {
+        } else if (type === 'response.completed' || type === 'response.incomplete') {
           handlers.onUsage?.(frame.response?.usage)
+          const reason = frame.response?.incomplete_details?.reason
+          handlers.onFinish?.(type === 'response.completed' ? 'stop' : reason === 'content_filter' ? reason : 'length')
         }
-        return
+        continue
       }
       const choice = frame.choices?.[0]
       const delta = choice?.delta || {}
@@ -568,16 +619,7 @@ class DeepAIClient {
       if (choice?.finish_reason) handlers.onFinish?.(choice.finish_reason)
       if (frame.usage) handlers.onUsage?.(frame.usage)
     }
-    for await (const chunk of response.body) {
-      buffer += decoder.decode(chunk, { stream: true })
-      let index
-      while ((index = buffer.indexOf('\n\n')) >= 0) {
-        dispatch(buffer.slice(0, index))
-        buffer = buffer.slice(index + 2)
-      }
-    }
-    buffer += decoder.decode()
-    if (buffer.trim()) dispatch(buffer)
+    return false
   }
 
   async chat(options) {
@@ -588,6 +630,11 @@ class DeepAIClient {
     const endpoint = endpointFor(modelEntry)
     const body = endpoint === 'responses' ? this.#responsesBody({ ...options, modelId }) :
       this.#chatBody({ ...options, modelId })
+    if (body.tools) body.parallel_tool_calls = true
+    if (Number.isSafeInteger(options.maxTokens) && options.maxTokens > 0) {
+      body[endpoint === 'responses' ? 'max_output_tokens' : 'max_completion_tokens'] = options.maxTokens
+    }
+    if (Number.isFinite(options.temperature)) body.temperature = options.temperature
 
     let text = ''
     let reasoning = ''
@@ -604,7 +651,7 @@ class DeepAIClient {
         if (!slot) { slot = { id: '', name: '', arguments: '' }; toolCalls.set(tool.index, slot) }
         if (tool.id) slot.id = tool.id
         if (tool.name) slot.name = tool.name
-        slot.arguments += tool.args
+        slot.arguments = tool.complete ? tool.args : slot.arguments + tool.args
         options.onToolCall?.(tool)
       },
       onFinish: value => { finish = value },
@@ -615,11 +662,13 @@ class DeepAIClient {
       const response = await this.#post(modelEntry, requestBody, options.signal)
       if (!response.ok) throw await this.#toError(response, 'Requête DeepAI')
       if (!response.body) throw new Error('Réponse DeepAI vide.')
-      await this.#readSse(response, endpoint, handlers)
+      const done = await this.#readSse(response, endpoint, handlers)
+      if (!done && !finish && streamed) throw new UpstreamError(200, 'invalid_stream', 'Flux DeepAI interrompu.')
     }
 
     const retryable = error => !streamed && !options.signal?.aborted && (
-      error?.status === 429 || (error?.status >= 500 && error?.status < 600) ||
+      (error?.status === 409 && error.code === 'session_busy') ||
+      (error?.status === 429 && error.code !== 'network_bound') || (error?.status >= 500 && error?.status < 600) ||
       error?.name === 'TypeError' || error?.code === 'ECONNRESET' || error?.code === 'ETIMEDOUT'
     )
     let retries = 0
@@ -628,6 +677,7 @@ class DeepAIClient {
         await attempt(body)
         break
       } catch (error) {
+        if (streamed || options.signal?.aborted) throw error
         if (error.bodyRejected && endpoint === 'chat') {
           text = ''; reasoning = ''; toolCalls.clear(); streamed = false
           await attempt(this.#chatFallback(body))
@@ -644,16 +694,28 @@ class DeepAIClient {
         if (!retryable(error) || retries >= (this.maxRetries || 0)) throw error
         retries++
         text = ''; reasoning = ''; toolCalls.clear(); usage = undefined; finish = ''
-        await new Promise((resolve, reject) => {
-          const timer = setTimeout(resolve, Math.min(this.baseDelayMs * 2 ** (retries - 1), 30000))
-          options.signal?.addEventListener('abort', () => {
-            clearTimeout(timer)
-            reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
-          }, { once: true })
-        })
+        if (error.retryAfterMs > 30000) throw error
+        const wait = error.retryAfterMs ?? Math.min(this.baseDelayMs * 2 ** (retries - 1), 30000)
+        await delay(wait, undefined, { signal: options.signal })
       }
     }
-    return { text, reasoning, usage, finish, toolCalls: [...toolCalls.values()] }
+    const calls = [...toolCalls.values()]
+    if (finish === 'length' || finish === 'content_filter') {
+      // Un appel tronqué ne doit jamais être exécuté, même si ses arguments semblent valides.
+      return { text, reasoning, usage, finish, toolCalls: [] }
+    }
+    if (calls.some(call => !call.name.trim()) || (finish === 'tool_calls' && !calls.length)) {
+      throw new UpstreamError(200, 'unnamed_tool_call', 'Appel d’outil sans nom.')
+    }
+    for (const call of calls) {
+      let args
+      try { args = JSON.parse(call.arguments || '{}') } catch { /* rejet ci-dessous */ }
+      if (!args || typeof args !== 'object' || Array.isArray(args)) {
+        throw new UpstreamError(200, 'invalid_tool_arguments', 'Arguments d’outil invalides.')
+      }
+    }
+    if (!text.trim() && !calls.length) throw new UpstreamError(200, 'empty_response', 'Réponse DeepAI vide.')
+    return { text, reasoning, usage, finish, toolCalls: calls }
   }
 }
 

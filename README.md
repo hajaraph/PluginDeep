@@ -1,10 +1,10 @@
-# PluginDeep 0.7.54
+# PluginDeep 0.7.55
 
 Independent chat for DeepAI Code in the VS Code / VSCodium activity bar under Windows. The panel communicates directly with the DeepAI API; DeepAI Code Desktop is not required and is never launched. No web tab opens at startup.
 
 ## Installation and Startup
 
-1. Download `plugin-deep-0.7.54.vsix` from the [releases page](https://github.com/hajaraph/PluginDeep/releases) (release `v0.7.54`), then, in **Extensions → … → Install from VSIX…**, select the downloaded file.
+1. Select the local `plugin-deep-0.7.55.vsix` file under **Extensions → … → Install from VSIX…**. Published builds are available on the [releases page](https://github.com/hajaraph/PluginDeep/releases).
 2. Open a trusted folder in a local Windows window, click **PluginDeep** in the activity bar, then **DeepAI direct**, and sign in (Google or Apple). Models are fetched automatically as soon as you are signed in.
 3. Open a trusted folder in a local Windows window and click **PluginDeep** in the activity bar.
 
@@ -13,6 +13,12 @@ The panel detects the server or starts it without a window, with the profile `~/
 ## Direct DeepAI mode (no Desktop)
 
 The **DeepAI direct** button opens browser sign-in and saves the account key in VS Code Secret Storage. **Chat direct** opens the model picker and streams replies. Reads run automatically. Writes, shell commands and MCP calls follow the permission level in the panel. Set `pluginDeep.agent.maxSteps` to limit tool calls per turn. The plugin saves conversations in Pi JSONL format under `~/.deepai-code/userdata/deepai/pi/deepai/sessions/` for both profiles.
+
+### Live activity and models
+
+The activity panel shows **Think** in order alongside tool calls. Expand it to review earlier steps. Scrolling up pauses automatic scrolling until you return to the bottom. Think starts when a reasoning level is requested or the provider signals reasoning. The elapsed time includes the wait for the first answer or tool call. Token counts and short summaries appear when the provider supplies them.
+
+The model picker shows vision and reasoning support, context and output limits, and available prices. Use **Refresh models** to update it. PluginDeep requests the current catalog at startup and when you open the picker after six hours. It saves the last successful list per account in VS Code. If the service is unavailable, the panel warns you and displays that list. The first load needs a connection. If the provider removes your active model, select a replacement before sending another message.
 
 ### Instructions, skills and MCP
 
