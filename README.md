@@ -1,10 +1,10 @@
-# PluginDeep 0.7.52
+# PluginDeep 0.7.53
 
 Independent chat for DeepAI Code in the VS Code / VSCodium activity bar under Windows. The panel communicates directly with the DeepAI API; DeepAI Code Desktop is not required and is never launched. No web tab opens at startup.
 
 ## Installation and Startup
 
-1. Download `plugin-deep-0.7.52.vsix` from the [releases page](https://github.com/hajaraph/PluginDeep/releases) (release `v0.7.52`), then, in **Extensions → … → Install from VSIX…**, select the downloaded file.
+1. Download `plugin-deep-0.7.53.vsix` from the [releases page](https://github.com/hajaraph/PluginDeep/releases) (release `v0.7.53`), then, in **Extensions → … → Install from VSIX…**, select the downloaded file.
 2. Open a trusted folder in a local Windows window, click **PluginDeep** in the activity bar, then **DeepAI direct**, and sign in (Google or Apple). Models are fetched automatically as soon as you are signed in.
 3. Open a trusted folder in a local Windows window and click **PluginDeep** in the activity bar.
 

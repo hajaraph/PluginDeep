@@ -52,12 +52,26 @@ function imageBlocks(content) {
     .map(block => ({ type: 'image', data: block.data, mimeType: block.mimeType }))
 }
 
+// Instructions ajoutées aux anciennes versions dans le texte utilisateur (FR/EN) :
+// elles ne doivent ni s'afficher dans le fil ni polluer les titres.
+const LEGACY_IMAGE_INSTRUCTIONS = [
+  /\n*\s*Lis directement l[’']image jointe, sans chercher de fichier ni lancer de script ou d[’']outil pour la lire\. Si tu ne vois pas l[’']image, signale-le\.?/gi,
+  /\n*\s*Read the attached image directly\. Do not search for a file or run a script or tool to read it\. If you cannot see the image, say so\.?/gi,
+  /\n*\s*L[’']image est bien jointe à ce message sous forme de data URL \(bloc image\)\. Regarde-la directement : décris ce qu[’']elle montre et réponds à la demande, sans dire que tu ne la vois pas\.?/gi
+]
+
+function stripLegacyImageInstructions(text) {
+  let out = String(text || '')
+  for (const pattern of LEGACY_IMAGE_INSTRUCTIONS) out = out.replace(pattern, '')
+  return out.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
+}
+
 // Le premier message utilisateur porte parfois un marqueur d'image (« [Image: {uuid}.png; ref=image_…] »)
 // et l'enveloppe <t3_context> du Desktop : ce n'est pas un titre lisible.
 function cleanUserText(content) {
   let text = contentText(content)
   text = text.replace(/<t3_context\b[^>]*>[\s\S]*?<\/t3_context>/gi, '')
-  return text.replace(/\[Image:[^\]\n]*\]/g, '').replace(/[ \t]+\n/g, '\n').trim()
+  return stripLegacyImageInstructions(text).replace(/\[Image:[^\]\n]*\]/g, '').replace(/[ \t]+\n/g, '\n').trim()
 }
 
 function titleFromContent(content) {
@@ -99,7 +113,7 @@ function parsePiSession(text) {
     if (entry.type !== 'message') continue
     const message = entry.message || {}
     if (message.role === 'user') {
-      const content = contentText(message.content)
+      const content = stripLegacyImageInstructions(contentText(message.content))
       const images = imageBlocks(message.content)
       if (!content && !images.length) continue
       if (content.startsWith(SUMMARY_PREFIX)) { messages.length = 0; messageIds.length = 0 }
@@ -198,6 +212,6 @@ function piToolResultEntry(parentId, toolCallId, toolName, text, isError, durati
 
 module.exports = {
   SUMMARY_PREFIX, slugForCwd, piHomeDir, piSessionsDir, newSessionId, newEntryId,
-  contentText, imageBlocks, cleanUserText, titleFromContent,
+  contentText, imageBlocks, cleanUserText, titleFromContent, stripLegacyImageInstructions,
   sessionHeader, piEntry, parsePiSession, userContent, piUserEntry, piAssistantEntry, piToolResultEntry
 }

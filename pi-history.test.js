@@ -128,3 +128,22 @@ test('images : parser ne perd pas les blocs image et les conserve hors du texte'
   const onlyImage = piUserEntry(null, '', [{ data: 'AAAA', mimeType: 'image/png' }])
   assert.deepEqual(onlyImage.message.content, [{ type: 'image', data: 'AAAA', mimeType: 'image/png' }])
 })
+
+test('images : les instructions injectées par les anciennes versions sont retirées au chargement', () => {
+  const suffix = '\n\nRead the attached image directly. Do not search for a file or run a script or tool to read it. If you cannot see the image, say so.'
+  const entry = piEntry('message', null, {
+    message: {
+      role: 'user',
+      content: userContent('supprime le pourcentage' + suffix, [{ data: 'iVBORw0KGgo=', mimeType: 'image/png' }]),
+      timestamp: 1
+    }
+  })
+  const parsed = parsePiSession([sessionHeader('id-12', 'd:\\X'), entry].map(e => JSON.stringify(e)).join('\n'))
+  assert.equal(parsed.messages[0].content, 'supprime le pourcentage')
+  assert.equal(parsed.messages[0].images.length, 1)
+  const french = piEntry('message', null, {
+    message: { role: 'user', content: [{ type: 'text', text: 'salut\n\nLis directement l’image jointe, sans chercher de fichier ni lancer de script ou d’outil pour la lire. Si tu ne vois pas l’image, signale-le.' }] }
+  })
+  const parsedFr = parsePiSession([sessionHeader('id-13', 'd:\\X'), french].map(e => JSON.stringify(e)).join('\n'))
+  assert.equal(parsedFr.messages[0].content, 'salut')
+})

@@ -373,6 +373,9 @@ function activate(context) {
     for (const message of parsed.messages) {
       if (message.role !== 'user' && message.role !== 'assistant') continue
       if (!message.content && !message.images?.length) continue
+      // Le résumé de compaction est un artefact interne : il reste dans l’historique
+      // envoyé au modèle mais ne s’affiche pas comme un message de l’utilisateur.
+      if (message.role === 'user' && String(message.content || '').startsWith(SUMMARY_PREFIX)) continue
       const id = randomBytes(16).toString('hex')
       const images = (message.images || []).map((image, index) => ({
         id: id + ':' + index, name: 'Image ' + (index + 1)
@@ -826,9 +829,9 @@ function activate(context) {
     }
     const root = currentFolder()
     const apiText = await expandSkillMentions(session, text).catch(() => text)
-    const userText = images.length ?
-      apiText + '\n\n' + t('Lis directement l’image jointe, sans chercher de fichier ni lancer de script ou d’outil pour la lire. Si tu ne vois pas l’image, signale-le.') :
-      apiText
+    // Le texte affiché et enregistré reste le texte de l’utilisateur : l’instruction image
+    // n’est ajoutée qu’à la requête envoyée au modèle.
+    const userText = apiText
     session.rows.push(userRow)
     const apiImages = images.map(({ data, mimeType }) => ({ type: 'image', data, mimeType }))
     if (apiImages.length) (session.previewImages ||= new Map()).set(userId, apiImages)
@@ -842,6 +845,13 @@ function activate(context) {
     await maybeCompact(session)
     const mcpDefs = await ensureMcpTools().catch(() => mcpToolDefs)
     const apiMessages = [{ role: 'system', content: await agentSystemPrompt() }, ...session.history]
+    if (apiImages.length) {
+      const last = apiMessages[apiMessages.length - 1]
+      apiMessages[apiMessages.length - 1] = {
+        ...last,
+        content: String(last.content || '') + '\n\n' + t('Lis directement l’image jointe, sans chercher de fichier ni lancer de script ou d’outil pour la lire. Si tu ne vois pas l’image, signale-le.')
+      }
+    }
     let failure
     let lastRow
     let toolOrdinal = 0
