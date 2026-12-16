@@ -7,7 +7,7 @@ const { projectFiles, fileReference, folderReference, resolveFolderMention, reso
 const { TOOL_DEFS, TOOL_KIND, TOOL_GUIDANCE, executeTool, resolveInside } = require('./tools')
 const { appendFile, mkdir, readdir, readFile, stat, unlink, writeFile } = require('node:fs/promises')
 const { homedir } = require('node:os')
-const { SUMMARY_PREFIX, piHomeDir, piSessionsDir, parsePiSession, sessionHeader, newSessionId, piEntry, piUserEntry, piAssistantEntry, piToolResultEntry } = require('./pi-history')
+const { SUMMARY_PREFIX, piHomeDir, piSessionsDir, parsePiSession, sessionHeader, newSessionId, piEntry, piUserEntry, piAssistantEntry, piToolResultEntry, titleFromContent, userContent } = require('./pi-history')
 const { formatSelection } = require('./helpers')
 const { DEEPAI_SECRET_KEY, parseAccount, startDeepAISignIn } = require('./deepai-auth')
 const { DeepAIClient, defaultEffort, detectMachineFingerprint, effortsForModel, isFreeModel } = require('./deepai-client')
@@ -248,6 +248,7 @@ function activate(context) {
       selected: model ? { instanceId: 'deepai-direct', model: model.id } : undefined,
       levels, effortId: session?.effortId,
       effort: levels.find(level => level.id === session?.effortId)?.label,
+      imageHint: model && !modelSupportsImages(model) ? t('Ce modèle ne lit pas les images.') : undefined,
       modes: DIRECT_MODES, mode: session?.mode || pluginSettingsCache?.permissionMode || 'approval-required',
       queue: (session?.pendingQueue || []).map(item => ({
         id: item.id, label: item.text.split('\n')[0].slice(0, 120), editable: true, local: true
@@ -358,14 +359,20 @@ function activate(context) {
     }
     session.history = parsed.messages
     session.rows = []
+    session.previewImages = new Map()
     for (const message of parsed.messages) {
       if (message.role !== 'user' && message.role !== 'assistant') continue
-      if (!message.content) continue
+      if (!message.content && !message.images?.length) continue
       const id = randomBytes(16).toString('hex')
+      const images = (message.images || []).map((image, index) => ({
+        id: id + ':' + index, name: 'Image ' + (index + 1)
+      }))
+      if (message.images?.length) (session.previewImages ||= new Map()).set(id, message.images)
       session.rows.push({
         id, role: message.role, text: message.content,
         markdownHtml: renderMarkdown(message.content, session.blocks, id, false),
-        model: message.role === 'assistant' ? (session.model.name || session.model.id) : undefined
+        model: message.role === 'assistant' ? (session.model.name || session.model.id) : undefined,
+        ...(images.length ? { images } : {})
       })
     }
     session.piFile = join(dir, name)
@@ -400,7 +407,7 @@ function activate(context) {
         const file = join(dir, name)
         threads.push({
           id: name,
-          title: String(firstUser?.content || '').split('\n')[0].slice(0, 90) || t('Nouvelle conversation'),
+          title: titleFromContent(firstUser?.content) || t('Nouvelle conversation'),
           updatedAt: (await stat(file)).mtime.toISOString(),
           selected: directSession?.piFile === file,
           busy: Boolean(directSession?.busy && directSession?.piFile === file)
@@ -714,7 +721,7 @@ function activate(context) {
 
   async function maybeCompact(session) {
     try {
-      const limits = compactionFor((await desktopSettings()).pi, session.model?.id)
+      const limits = compactionFor((await desktopSettings()).pi, session.model?.id, session.model?.contextWindow)
       if (!limits || !session.lastUsageInput || session.lastUsageInput < limits.triggerTokens) return
       const history = session.history
       if (history.length < 3) return
@@ -761,10 +768,33 @@ function activate(context) {
     } catch { /* la compaction ne doit jamais bloquer l'envoi */ }
   }
 
+  // Pièce jointe du webview : data URL « data:image/png;base64,… » (10 Mo max).
+  function parseImageAttachment(value) {
+    if (typeof value !== 'string') return []
+    const match = value.match(/^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/)
+    if (!match) return []
+    const bytes = Math.floor((match[2].length * 3) / 4)
+    if (bytes > 10 * 1024 * 1024) return []
+    return [{ name: 'Capture.' + match[1].split('/')[1], mimeType: match[1], data: match[2] }]
+  }
+
+  function modelSupportsImages(model) {
+    return Array.isArray(model?.input) && model.input.includes('image')
+  }
+
+  function findSessionImage(session, id) {
+    const [rowId, index] = String(id).split(':')
+    return session.previewImages?.get(rowId)?.[Number(index)]
+  }
+
   async function directSend(text, image) {
     const session = directSession
     if (!session?.model || session.busy || !text || !directClient) return
-    if (image) return post({ error: t('Images indisponibles en chat direct pour le moment.') })
+    const images = image ? parseImageAttachment(image) : []
+    if (image && !images.length) return post({ error: t('Image invalide. Formats acceptés : PNG, JPEG, WebP ou GIF, 10 Mo maximum.') })
+    if (images.length && !modelSupportsImages(session.model)) {
+      return post({ error: t('Ce modèle ne lit pas les images. Choisissez un modèle multimodal ou retirez l’image.') })
+    }
     session.busy = true
     session.taskPaused = false
     session.abort = new AbortController()
@@ -773,15 +803,23 @@ function activate(context) {
     const userId = randomBytes(16).toString('hex')
     const userRow = {
       id: userId, role: 'user', text,
-      markdownHtml: renderMarkdown(text, session.blocks, userId, false), sentAt: Date.now()
+      markdownHtml: renderMarkdown(text, session.blocks, userId, false), sentAt: Date.now(),
+      ...(images.length ? {
+        images: images.map((item, index) => ({ id: userId + ':' + index, name: item.name }))
+      } : {})
     }
     const root = currentFolder()
     const apiText = await expandSkillMentions(session, text).catch(() => text)
+    const userText = images.length ?
+      apiText + '\n\n' + t('Lis directement l’image jointe, sans chercher de fichier ni lancer de script ou d’outil pour la lire. Si tu ne vois pas l’image, signale-le.') :
+      apiText
     session.rows.push(userRow)
-    session.history.push({ role: 'user', content: apiText })
+    const apiImages = images.map(({ data, mimeType }) => ({ type: 'image', data, mimeType }))
+    if (apiImages.length) (session.previewImages ||= new Map()).set(userId, apiImages)
+    session.history.push(apiImages.length ? { role: 'user', content: userText, images: apiImages } : { role: 'user', content: apiText })
     post({ sent: true, state: directState(), messages: [userRow] })
     await piEnsureSession(session, root)
-    if (session.piFile) piAppendEntry(session, piUserEntry(session.piLastId, apiText))
+    if (session.piFile) piAppendEntry(session, piUserEntry(session.piLastId, userText, apiImages))
     const turnId = randomBytes(16).toString('hex')
     session.turnId = turnId
     const turnStart = Date.now()
@@ -1038,6 +1076,15 @@ function activate(context) {
         }
         return openDirectPanel()
       case 'attach': return attach()
+      case 'previewImage': {
+        const session = directSession
+        if (!session || typeof data.text !== 'string') return
+        const image = findSessionImage(session, data.text)
+        if (!image?.data || !image?.mimeType) return post({ preview: { id: data.text } })
+        return post({ preview: {
+          id: data.text, dataUrl: 'data:' + image.mimeType + ';base64,' + image.data
+        } })
+      }
       case 'model': return setDirectModel(data.text)
       case 'mode': {
         const session = directSession

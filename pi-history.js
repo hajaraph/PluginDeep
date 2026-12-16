@@ -43,6 +43,31 @@ function contentText(content) {
     .map(block => block.text).join('')
 }
 
+// Blocs image de pi : { type: 'image', data: base64, mimeType }.
+function imageBlocks(content) {
+  if (!Array.isArray(content)) return []
+  return content
+    .filter(block => block?.type === 'image' && typeof block.data === 'string' && block.data &&
+      typeof block.mimeType === 'string')
+    .map(block => ({ type: 'image', data: block.data, mimeType: block.mimeType }))
+}
+
+// Le premier message utilisateur porte parfois un marqueur d'image (« [Image: {uuid}.png; ref=image_…] »)
+// et l'enveloppe <t3_context> du Desktop : ce n'est pas un titre lisible.
+function cleanUserText(content) {
+  let text = contentText(content)
+  text = text.replace(/<t3_context\b[^>]*>[\s\S]*?<\/t3_context>/gi, '')
+  return text.replace(/\[Image:[^\]\n]*\]/g, '').replace(/[ \t]+\n/g, '\n').trim()
+}
+
+function titleFromContent(content) {
+  for (const line of cleanUserText(content).split(/\r?\n/)) {
+    const title = line.trim()
+    if (title) return title.slice(0, 90)
+  }
+  return ''
+}
+
 function parsePiSession(text) {
   let header
   let modelId
@@ -75,9 +100,13 @@ function parsePiSession(text) {
     const message = entry.message || {}
     if (message.role === 'user') {
       const content = contentText(message.content)
-      if (!content) continue
+      const images = imageBlocks(message.content)
+      if (!content && !images.length) continue
       if (content.startsWith(SUMMARY_PREFIX)) { messages.length = 0; messageIds.length = 0 }
-      messages.push({ role: 'user', content })
+      // Les images restent hors du texte : jamais dans le titre, la compaction ou l'affichage.
+      const parsed = { role: 'user', content }
+      if (images.length) parsed.images = images
+      messages.push(parsed)
       messageIds.push(entry.id)
     } else if (message.role === 'assistant') {
       let content = ''
@@ -112,9 +141,17 @@ function parsePiSession(text) {
   return { id: header.id, cwd: header.cwd, modelId, thinkingLevel, lastId, messages, messageIds, lastUsageInput }
 }
 
-function piUserEntry(parentId, text) {
+function userContent(text, images = []) {
+  const content = text ? [{ type: 'text', text }] : []
+  for (const image of images) {
+    if (image?.data && image.mimeType) content.push({ type: 'image', data: image.data, mimeType: image.mimeType })
+  }
+  return content
+}
+
+function piUserEntry(parentId, text, images = []) {
   return piEntry('message', parentId, {
-    message: { role: 'user', content: [{ type: 'text', text }], timestamp: Date.now() }
+    message: { role: 'user', content: userContent(text, images), timestamp: Date.now() }
   })
 }
 
@@ -161,5 +198,6 @@ function piToolResultEntry(parentId, toolCallId, toolName, text, isError, durati
 
 module.exports = {
   SUMMARY_PREFIX, slugForCwd, piHomeDir, piSessionsDir, newSessionId, newEntryId,
-  sessionHeader, piEntry, parsePiSession, piUserEntry, piAssistantEntry, piToolResultEntry
+  contentText, imageBlocks, cleanUserText, titleFromContent,
+  sessionHeader, piEntry, parsePiSession, userContent, piUserEntry, piAssistantEntry, piToolResultEntry
 }

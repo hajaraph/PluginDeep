@@ -61,17 +61,30 @@ function parsePiSettings(raw) {
   }
 }
 
-function compactionFor(pi, modelId) {
+const FREE_CONTEXT_WINDOW = 320000
+const COMPACTION_DEFAULTS = { keepRecentTokens: 20000 }
+
+// Compteurs de contexte : les seuils gérés par Desktop (~260k) sont liés à un id exact
+// et absents pour un modèle renommé. On garde d'abord le seuil Desktop, puis on retombe
+// sur la fenêtre du modèle (~75 % comme Desktop) au lieu de ne rien compacter.
+function compactionFor(pi, modelId, contextWindow) {
   const compaction = pi?.compaction || {}
   const overrides = compaction.modelOverrides && typeof compaction.modelOverrides === 'object'
     ? compaction.modelOverrides : {}
   const override = overrides['deepai/' + modelId] || overrides[modelId] || {}
-  const triggerTokens = Number(override.triggerTokens ?? compaction.triggerTokens)
-  if (!Number.isFinite(triggerTokens) || triggerTokens <= 0) return undefined
+  const window = Number.isFinite(contextWindow) && contextWindow > 0 ? contextWindow : 0
+  const cap = window ? Math.max(16384, Math.floor(window * 0.9)) : Infinity
+  let triggerTokens = Number(override.triggerTokens ?? compaction.triggerTokens)
+  if (!Number.isFinite(triggerTokens) || triggerTokens <= 0) {
+    if (!window) return undefined
+    triggerTokens = Math.min(Math.floor(window * 0.75), FREE_CONTEXT_WINDOW)
+  }
+  triggerTokens = Math.floor(Math.min(triggerTokens, cap))
+  if (triggerTokens <= 0) return undefined
   const keepRecentTokens = Number(override.keepRecentTokens ?? compaction.keepRecentTokens)
   return {
     triggerTokens,
-    keepRecentTokens: Number.isFinite(keepRecentTokens) && keepRecentTokens > 0 ? keepRecentTokens : 8000
+    keepRecentTokens: Number.isFinite(keepRecentTokens) && keepRecentTokens > 0 ? keepRecentTokens : COMPACTION_DEFAULTS.keepRecentTokens
   }
 }
 

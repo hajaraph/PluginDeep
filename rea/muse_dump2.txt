@@ -1,0 +1,377 @@
+adId = (input) => getRuntimeRowByThreadId(input).pipe(mapError(toPersistenceSqlOrDecodeError$1("ProviderSessionRuntimeRepository.getByThreadId:query", "ProviderSessionRuntimeRepository.getByThreadId:decodeRow", { threadId: input.threadId })), flatMap$1((runtimeRowOption) => match$1(runtimeRowOption, {
+		onNone: () => succeedNone,
+		onSome: (row) => decodeRuntimeRow(row).pipe(mapError((cause) => PersistenceDecodeError.fromSchemaError("ProviderSessionRuntimeRepository.getByThreadId:decodeRow", cause, { threadId: input.threadId })), asSome)
+	})));
+	const list = (options) => listRuntimeRows({ excludeStopped: options?.excludeStopped === true }).pipe(mapError(toPersistenceSqlOrDecodeError$1("ProviderSessionRuntimeRepository.list:query", "ProviderSessionRuntimeRepository.list:decodeRows")), flatMap$1((rows) => forEach(rows, (row) => decodeRuntimeRow(row).pipe(asSome, catch_((cause) => logWarning$1("provider.session.runtime.row-skipped", {
+		threadId: row.threadId,
+		error: PersistenceDecodeError.fromSchemaError("ProviderSessionRuntimeRepository.list:decodeRows", cause, { threadId: row.threadId }).message
+	}).pipe(as(none$2())))))), map$7((decoded) => filterMap(decoded, (row) => isSome(row) ? succeed$2(row.value) : failVoid)));
+	const deleteByThreadId = (input) => deleteRuntimeByThreadId(input).pipe(mapError((cause) => new PersistenceSqlError({
+		operation: "ProviderSessionRuntimeRepository.deleteByThreadId:query",
+		correlation: { threadId: input.threadId },
+		cause
+	})));
+	return {
+		upsert,
+		recordImportedTranscript,
+		getByThreadId,
+		list,
+		deleteByThreadId
+	};
+});
+const layer$206 = effect(ProviderSessionRuntimeRepository, make$163);
+//#endregion
+//#region src/deepai/compactionPolicy.ts
+const HAIKU_LONG_PROMPT_TOKENS = 1e5;
+const FREE_CONTEXT_WINDOW = 32e4;
+const COMPACTION_DEFAULTS = [
+	2e4,
+	6e3,
+	49152,
+	16777216,
+	600,
+	4
+];
+const MARKETPLACE_ONLY_DEFAULTS = [
+	2e4,
+	6e3,
+	49152,
+	38e5,
+	600,
+	4
+];
+const MARKETPLACE_ONLY_UNLISTED = /* @__PURE__ */ new Set([
+	"inkling-2-mini",
+	"glm-5.4",
+	"step-5"
+]);
+const COMPACTION_BY_MODEL = {
+	"claude-haiku-5-5": [
+		68e3,
+		68e3,
+		8e3,
+		3e3,
+		14336,
+		245e3,
+		310,
+		2.5
+	],
+	"gpt-6.1-sol": [
+		24e4,
+		245e3,
+		2e4,
+		6e3,
+		49152,
+		16777216,
+		600,
+		4
+	],
+	"gpt-6.1-terra": [
+		24e4,
+		245e3,
+		2e4,
+		6e3,
+		49152,
+		16777216,
+		600,
+		4
+	],
+	"gpt-6-astra": [
+		24e4,
+		245e3,
+		2e4,
+		6e3,
+		49152,
+		16777216,
+		600,
+		4
+	],
+	"gpt-6-luna": [
+		26e4,
+		32e4,
+		2e4,
+		6e3,
+		49152,
+		16777216,
+		600,
+		4
+	],
+	"muse-ember": [
+		26e4,
+		32e4,
+		2e4,
+		6e3,
+		49152,
+		38e5,
+		600,
+		4
+	],
+	"deepai-cyber": [
+		26e4,
+		32e4,
+		2e4,
+		6e3,
+		49152,
+		16777216,
+		600,
+		4
+	],
+	"claude-sonnet-5-5": [
+		18e4,
+		2e5,
+		2e4,
+		6e3,
+		49152,
+		16777216,
+		310,
+		2.5
+	],
+	"claude-opus-5-5": [
+		18e4,
+		2e5,
+		2e4,
+		6e3,
+		49152,
+		16777216,
+		310,
+		2.5
+	],
+	"claude-fable-5-2": [
+		18e4,
+		22e4,
+		2e4,
+		8e3,
+		49152,
+		16777216,
+		310,
+		2.5
+	],
+	"gemini-4-hydrogen": [
+		175e3,
+		175e3,
+		2e4,
+		6e3,
+		49152,
+		16777216,
+		600,
+		4
+	],
+	"gemini-4-carbon": [
+		175e3,
+		175e3,
+		2e4,
+		6e3,
+		49152,
+		16777216,
+		600,
+		4
+	],
+	"gemini-4-argon": [
+		175e3,
+		175e3,
+		2e4,
+		6e3,
+		49152,
+		16777216,
+		600,
+		4
+	],
+	"muse-wonder": [
+		18e4,
+		22e4,
+		2e4,
+		6e3,
+		49152,
+		16777216,
+		600,
+		4
+	],
+	"qwen-3.8-max-prime": [
+		14e4,
+		14e4,
+		16e3,
+		6e3,
+		49152,
+		16777216,
+		600,
+		4
+	],
+	"muse-spark-1.3": [
+		14e4,
+		16e4,
+		2e4,
+		6e3,
+		49152,
+		16777216,
+		600,
+		4
+	],
+	"glm-5.3": [
+		12e4,
+		15e4,
+		16e3,
+		6e3,
+		32768,
+		38e5,
+		300,
+		4
+	],
+	"kimi-k3": [
+		12e4,
+		15e4,
+		16e3,
+		6e3,
+		32768,
+		38e5,
+		300,
+		4
+	],
+	"deepseek-v4.1-flash-fast": [
+		22e4,
+		24e4,
+		2e4,
+		8e3,
+		65536,
+		38e5,
+		600,
+		4
+	],
+	"kimi-k3.1-pro": [
+		16e4,
+		18e4,
+		2e4,
+		6e3,
+		49152,
+		38e5,
+		600,
+		4
+	],
+	"minimax-m3": [
+		14e4,
+		16e4,
+		2e4,
+		6e3,
+		49152,
+		38e5,
+		600,
+		4
+	],
+	"deepseek-v4.1-flash": [
+		26e4,
+		32e4,
+		24e3,
+		8e3,
+		65536,
+		38e5,
+		600,
+		4
+	],
+	"glm-5.3-flash": [
+		26e4,
+		32e4,
+		2e4,
+		8e3,
+		65536,
+		38e5,
+		600,
+		4
+	],
+	"mimo-2.6-flash": [
+		26e4,
+		32e4,
+		2e4,
+		8e3,
+		65536,
+		38e5,
+		600,
+		4
+	],
+	"mimo-2.6-pro": [
+		26e4,
+		32e4,
+		2e4,
+		8e3,
+		65536,
+		38e5,
+		600,
+		4
+	],
+	"qwen-3.8-flash": [
+		26e4,
+		32e4,
+		2e4,
+		8e3,
+		65536,
+		38e5,
+		600,
+		4
+	],
+	"minimax-m3.1-flash": [
+		26e4,
+		32e4,
+		2e4,
+		8e3,
+		65536,
+		38e5,
+		600,
+		4
+	],
+	"ergo-1.0": [
+		24e4,
+		24e4,
+		16e3,
+		6e3,
+		49152,
+		16777216,
+		600,
+		4
+	],
+	"glyph-cluster": [
+		195e3,
+		195e3,
+		16e3,
+		6e3,
+		32768,
+		16777216,
+		600,
+		4
+	]
+};
+function effectiveCompactionContextWindow(modelId, contextWindow, isPro) {
+	const safeWindow = Number.isFinite(contextWindow) && contextWindow > 0 ? Math.floor(contextWindow) : FREE_CONTEXT_WINDOW;
+	if (modelId === "claude-haiku-5-5") return Math.min(safeWindow, HAIKU_LONG_PROMPT_TOKENS);
+	if (modelId === "ergo-1.0" || !isPro) return Math.min(safeWindow, FREE_CONTEXT_WINDOW);
+	return safeWindow;
+}
+function resolveCompactionPolicy(modelId, contextWindow, isPro, serverPolicy) {
+	const effectiveWindow = effectiveCompactionContextWindow(modelId, contextWindow, isPro);
+	const triggerCap = Math.max(16384, effectiveWindow - 16384);
+	if (serverPolicy) {
+		const rawTrigger = Math.floor(serverPolicy.triggerTokens);
+		return {
+			triggerTokens: Math.min(modelId === "claude-haiku-5-5" ? Math.min(rawTrigger, 68e3) : rawTrigger, triggerCap),
+			keepRecentTokens: Math.floor(serverPolicy.keepRecentTokens),
+			summaryMaxTokens: Math.floor(serverPolicy.summaryMaxTokens),
+			toolMaxBytes: Math.floor(serverPolicy.toolMaxBytes),
+			maxBodyBytes: Math.floor(serverPolicy.maxBodyBytes),
+			coldIdleSeconds: Math.floor(serverPolicy.coldIdleSeconds),
+			bytesPerToken: serverPolicy.bytesPerToken
+		};
+	}
+	const row = COMPACTION_BY_MODEL[modelId];
+	if (row && Object.hasOwn(COMPACTION_BY_MODEL, modelId)) {
+		const [freeTrigger, proTrigger, ...tail] = row;
+		return toPolicy(Math.min(isPro ? proTrigger : freeTrigger, triggerCap), tail);
+	}
+	const fallbackTrigger = Math.min(Math.floor(effectiveWindow * .75), isPro ? FREE_CONTEXT_WINDOW : 26e4);
+	return toPolicy(Math.min(fallbackTrigger, triggerCap), MARKETPLACE_ONLY_UNLISTED.has(modelId) ? MARKETPLACE_ONLY_DEFAULTS : COMPACTION_DEFAULTS);
+}
+function toPolicy(triggerTokens, [keepRecentTokens, summaryMaxTokens, toolMaxBytes, maxBodyBytes, coldIdleSeconds, bytesPerToken]) {
+	return {
+		triggerTokens,
+		keepRecentTokens,
+		summaryMaxTokens,
+		toolMaxBytes,
+		maxBodyBytes,
+		coldIdleSeconds,
+		bytesPer

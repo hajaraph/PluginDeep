@@ -25,37 +25,48 @@ const REASONING_EFFORTS = [
   { id: 'max', label: 'Max' }
 ]
 
-// Même table de capacités que le provider DeepAI de Desktop 0.3.59.
+// Le catalogue /models ne fournit aucun niveau de raisonnement : on ne peut pas
+// dépendre d'une liste d'ids exacts, qui périme dès qu'un modèle est renommé
+// (« GPT 6.3 Astra », « Qwen … »). Chaque famille a donc un profil de capacités
+// appliqué par préfixe ; un id inconnu garde l'échelle implicite
+// off/minimal/low/medium/high (jamais xhigh/max sans profil explicite).
 const ALWAYS_THINKS = { off: null, minimal: null }
 const LOW_OR_HIGH = { ...ALWAYS_THINKS, medium: null }
 const NO_OFF = { off: null }
+const QWEN = { ...ALWAYS_THINKS, medium: null, high: 'xhigh' }
+const ON_OR_OFF = { off: 'none', minimal: null, low: null, medium: null }
+const FROM_LOW = { off: 'none', minimal: null }
+// DeepSeek (harness DeepSeek côté Desktop) : efforts off/low/high/max, max → xhigh, défaut high.
 const DEEPSEEK_EFFORTS = { minimal: null, medium: null, max: 'xhigh' }
-const THINKING_LEVEL_MAPS = {
-  'glm-5.3': LOW_OR_HIGH,
-  'glm-5.3-flash': LOW_OR_HIGH,
-  'kimi-k3': LOW_OR_HIGH,
-  'kimi-k3.1-pro': LOW_OR_HIGH,
-  'qwen-3.8-flash': { ...ALWAYS_THINKS, high: 'xhigh' },
-  'qwen-3.8-max-prime': { ...ALWAYS_THINKS, high: 'xhigh' },
-  'mimo-2.6-flash': { off: 'none', minimal: null, low: null, medium: null },
-  'mimo-2.6-pro': { off: 'none', minimal: null, low: null, medium: null },
-  'minimax-m3.1-flash': ALWAYS_THINKS,
-  'muse-ember': { ...NO_OFF, xhigh: 'xhigh', max: 'max' },
-  'muse-spark-1.3': NO_OFF,
-  'muse-wonder': NO_OFF,
-  'gpt-6-luna': { off: 'none', minimal: null },
-  'gpt-6.1-terra': { off: 'none', minimal: null },
-  'gpt-6.1-sol': ALWAYS_THINKS,
-  'gpt-6-astra': ALWAYS_THINKS,
-  'gemini-4-argon': ALWAYS_THINKS,
-  'gemini-4-hydrogen': ALWAYS_THINKS,
-  'gemini-4-carbon': ALWAYS_THINKS,
-  'claude-haiku-5-5': { off: 'none', minimal: null },
-  'claude-sonnet-5-5': ALWAYS_THINKS,
-  'claude-opus-5-5': ALWAYS_THINKS,
-  'claude-fable-5-2': NO_OFF,
-  'deepseek-v4.1-flash': DEEPSEEK_EFFORTS,
-  'deepseek-v4.1-flash-fast': DEEPSEEK_EFFORTS
+const MUSE = { ...NO_OFF, max: 'max', xhigh: 'xhigh' }
+// Profils par famille, du plus spécifique au plus général. L'ordre compte :
+// un préfixe plus long (ex. « claude-haiku ») doit passer avant le sien (« claude- »).
+const THINKING_FAMILIES = [
+  { prefix: 'deepseek-', map: DEEPSEEK_EFFORTS },
+  { prefix: 'glm-', map: LOW_OR_HIGH },
+  { prefix: 'kimi-', map: LOW_OR_HIGH },
+  { prefix: 'qwen-', map: QWEN },
+  { prefix: 'mimo-', map: ON_OR_OFF },
+  { prefix: 'minimax-', map: ALWAYS_THINKS },
+  { prefix: 'muse-ember', map: MUSE },
+  { prefix: 'muse-', map: NO_OFF },
+  { prefix: 'gpt-', map: FROM_LOW },
+  { prefix: 'gemini-', map: ALWAYS_THINKS },
+  { prefix: 'claude-haiku', map: FROM_LOW },
+  { prefix: 'claude-', map: ALWAYS_THINKS }
+]
+// Exception historique : Claude Fable n'accepte pas « off ».
+const THINKING_EXACT = { 'claude-fable-5-2': NO_OFF }
+
+function thinkingLevelMap(model) {
+  const id = model?.id
+  if (typeof id !== 'string' || !id) return {}
+  if (Object.hasOwn(THINKING_EXACT, id)) return THINKING_EXACT[id]
+  const lower = id.toLowerCase()
+  for (const family of THINKING_FAMILIES) {
+    if (lower.startsWith(family.prefix)) return family.map
+  }
+  return {}
 }
 
 const DESKTOP_CHAT_KEYS = new Set([
@@ -113,10 +124,6 @@ function laneCandidates(compiled = LANE_VERSION) {
 
 function endpointFor(model) {
   return model?.api === 'openai-responses' ? 'responses' : 'chat'
-}
-
-function thinkingLevelMap(model) {
-  return THINKING_LEVEL_MAPS[model?.id] || {}
 }
 
 function effortsForModel(model) {
@@ -220,6 +227,40 @@ async function detectMachineFingerprint(env = process.env) {
 function isValidCheckIn(value) {
   return Boolean(value) && Number.isFinite(value.seconds) && value.seconds > 0 &&
     /^[0-9a-f]{32}$/.test(value.nonce || '')
+}
+
+function imagesSupported(model) {
+  return Array.isArray(model?.input) && model.input.includes('image')
+}
+
+// data URL complète si fournie, sinon base64 + mimeType (format des sessions pi).
+function dataUrlFor(image) {
+  const data = typeof image?.data === 'string' ? image.data : ''
+  const mimeType = typeof image?.mimeType === 'string' ? image.mimeType : 'image/png'
+  if (!data) return ''
+  return data.startsWith('data:') ? data : `data:${mimeType};base64,${data}`
+}
+
+// Chat Completions et Responses portent les mêmes pièces : texte + images en data URL.
+// Les images ne partent que pour les modèles qui déclarent « image » dans input.
+function wireContent(message, supportsImages) {
+  const text = typeof message.content === 'string' ? message.content : String(message.content ?? '')
+  const images = supportsImages && Array.isArray(message.images) ? message.images : []
+  if (!images.length) return text
+  return [
+    ...(text ? [{ type: 'text', text }] : []),
+    ...images.map(image => ({ type: 'image_url', image_url: { url: dataUrlFor(image) } }))
+  ]
+}
+
+function responsesContent(message, supportsImages) {
+  const text = typeof message.content === 'string' ? message.content : String(message.content ?? '')
+  const images = supportsImages && Array.isArray(message.images) ? message.images : []
+  if (!images.length) return text
+  return [
+    ...(text ? [{ type: 'input_text', text }] : []),
+    ...images.map(image => ({ type: 'input_image', detail: 'auto', image_url: dataUrlFor(image) }))
+  ]
 }
 
 class DeepAIClient {
@@ -377,10 +418,11 @@ class DeepAIClient {
   }
 
   #chatBody(options) {
+    const supportsImages = imagesSupported(options.model)
     const messages = (options.messages || []).map(message => {
       const out = {
         role: message.role || 'user',
-        content: typeof message.content === 'string' ? message.content : String(message.content ?? '')
+        content: wireContent(message, supportsImages)
       }
       if (message.role === 'assistant') {
         if (Array.isArray(message.tool_calls) && message.tool_calls.length) out.tool_calls = message.tool_calls
@@ -410,6 +452,7 @@ class DeepAIClient {
   }
 
   #responsesBody(options) {
+    const supportsImages = imagesSupported(options.model)
     const input = (options.messages || []).flatMap(message => {
       if (message.role === 'system') return []
       if (message.role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length) {
@@ -429,10 +472,8 @@ class DeepAIClient {
           output: typeof message.content === 'string' ? message.content : String(message.content ?? '')
         }]
       }
-      return [{
-        role: message.role || 'user',
-        content: typeof message.content === 'string' ? message.content : String(message.content ?? '')
-      }]
+      const content = responsesContent(message, supportsImages)
+      return [{ role: message.role || 'user', content }]
     })
     const body = { model: options.modelId, input, stream: true }
     const effort = options.effort && options.effort !== 'off' && options.effort !== 'none' ?

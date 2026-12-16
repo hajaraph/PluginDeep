@@ -1,0 +1,321 @@
+, "S256");
+	}
+	return url.href;
+}
+async function exchangeDeepAICode(code, signal, request = fetchDeepAI, verifier) {
+	const response = await requestSignInExchange(code, signal, request, verifier, `${DEEPAI_MODEL_BASE}/desktop_auth/exchange/`, version$2);
+	if (!response.ok) throw new DeepAISignInError(response.status === 400 || response.status === 401 ? "This sign-in link expired or was already used. Start sign-in again in the app." : response.status === 429 ? "Too many sign-in attempts. Wait a moment, then start sign-in again." : "DeepAI could not finish signing in right now. Please try again shortly.");
+	const d = await response.json().catch(() => {
+		throw new DeepAISignInError("DeepAI returned an invalid sign-in response. Please start sign-in again.");
+	});
+	if (!d || typeof d.api_key !== "string" || !d.api_key || /[\r\n]/.test(d.api_key)) throw new DeepAISignInError("Invalid DeepAI sign-in response. Please start sign-in again.");
+	if (d.account_id !== void 0 && (typeof d.account_id !== "string" || !/^[1-9][0-9]{0,19}$/.test(d.account_id))) throw new DeepAISignInError("Invalid DeepAI account identity. Please start sign-in again.");
+	if (d.legacy_account_ids !== void 0 && (d.account_id === void 0 || !Array.isArray(d.legacy_account_ids) || d.legacy_account_ids.some((id) => typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id)) || !d.legacy_account_ids.includes(deepAIAccountId(d.api_key)))) throw new DeepAISignInError("Invalid DeepAI account identity. Please start sign-in again.");
+	if (d.connect_token !== void 0 && (typeof d.connect_token !== "string" || !/^dc_[A-Za-z0-9_-]{43}$/.test(d.connect_token) || typeof d.connect_expires_at !== "string" || !Number.isFinite(Date.parse(d.connect_expires_at)))) throw new DeepAISignInError("Invalid app authorization. Please start sign-in again.");
+	return {
+		...typeof d.connect_token === "string" && typeof d.connect_expires_at === "string" ? { connect: {
+			token: d.connect_token,
+			expiresAt: d.connect_expires_at
+		} } : {},
+		...d.connect_unavailable === "session_limit" ? { connectUnavailable: "session_limit" } : {},
+		...typeof d.account_id === "string" ? { stableAccountId: d.account_id } : {},
+		...Array.isArray(d.legacy_account_ids) ? { verifiedLegacyAccountIds: [...new Set(d.legacy_account_ids)] } : {},
+		apiKey: d.api_key,
+		username: typeof d.username === "string" ? d.username : "",
+		isPro: d.is_pro === true
+	};
+}
+const REASONING_REPLAY_MODELS = /* @__PURE__ */ new Set([
+	"deepseek-v4.1-flash",
+	"deepseek-v4.1-flash-fast",
+	"deepai-cyber",
+	"mimo-2.6-flash",
+	"mimo-2.6-pro",
+	"glm-5.3",
+	"glm-5.3-flash",
+	"kimi-k3",
+	"kimi-k3.1-pro",
+	"minimax-m3",
+	"minimax-m3.1-flash"
+]);
+const ALWAYS_THINKS = {
+	off: null,
+	minimal: null
+};
+const LOW_OR_HIGH = {
+	...ALWAYS_THINKS,
+	medium: null
+};
+const QWEN = {
+	...ALWAYS_THINKS,
+	high: "xhigh"
+};
+const ON_OR_OFF = {
+	off: "none",
+	minimal: null,
+	low: null,
+	medium: null
+};
+const FROM_LOW = {
+	off: "none",
+	minimal: null
+};
+const NO_OFF = { off: null };
+const THINKING_LEVELS = {
+	"glm-5.3": LOW_OR_HIGH,
+	"glm-5.3-flash": LOW_OR_HIGH,
+	"kimi-k3": LOW_OR_HIGH,
+	"kimi-k3.1-pro": LOW_OR_HIGH,
+	"qwen-3.8-flash": QWEN,
+	"qwen-3.8-max-prime": QWEN,
+	"mimo-2.6-flash": ON_OR_OFF,
+	"mimo-2.6-pro": ON_OR_OFF,
+	"minimax-m3.1-flash": ALWAYS_THINKS,
+	"muse-ember": {
+		...NO_OFF,
+		max: "max",
+		xhigh: "xhigh"
+	},
+	"muse-spark-1.3": NO_OFF,
+	"muse-wonder": NO_OFF,
+	"gpt-6-luna": FROM_LOW,
+	"gpt-6.1-terra": FROM_LOW,
+	"gpt-6.1-sol": ALWAYS_THINKS,
+	"gpt-6-astra": ALWAYS_THINKS,
+	"gemini-4-argon": ALWAYS_THINKS,
+	"gemini-4-hydrogen": ALWAYS_THINKS,
+	"gemini-4-carbon": ALWAYS_THINKS,
+	"claude-haiku-5-5": FROM_LOW,
+	"claude-sonnet-5-5": ALWAYS_THINKS,
+	"claude-opus-5-5": ALWAYS_THINKS,
+	"claude-fable-5-2": NO_OFF
+};
+function deepAIPiModels(baseUrl, capability, models, isPro = false) {
+	return { providers: { deepai: {
+		baseUrl,
+		api: "openai-completions",
+		apiKey: capability,
+		compat: {
+			supportsDeveloperRole: false,
+			sendSessionAffinityHeaders: true
+		},
+		models: models.map((m) => ({
+			...m,
+			compaction: resolveCompactionPolicy(m.id, m.contextWindow, isPro, m.compaction),
+			...REASONING_REPLAY_MODELS.has(m.id) ? { compat: { requiresReasoningContentOnAssistantMessages: true } } : {},
+			...m.reasoning ? { thinkingLevelMap: THINKING_LEVELS[m.id] ?? { off: "none" } } : {}
+		}))
+	} } };
+}
+/** Public recovery hints deliberately do not reveal enforcement decisions. */
+function deepAIAccountRecovery(error) {
+	switch (deepAIAccountRejectionCode(error)) {
+		case "auth_required": return "sign_in";
+		case "social_login_required": return "social_sign_in";
+		case "email_unverified": return "verify_email";
+		case "check_in_refused":
+		case "machine_required":
+		case "machine_bound":
+		case "network_bound": return "unavailable";
+		default: return;
+	}
+}
+function deepAIAccountDiagnosticTags(error) {
+	const code = deepAIFailureCode(error);
+	const rejection = deepAIAccountRejectionCode(error);
+	return {
+		code,
+		http_status: /^http_[0-9]{3}$/.test(code) ? code.slice(5) : void 0,
+		rejection,
+		failure_category: rejection ? "account_refusal" : code.startsWith("http_") ? "http_failure" : "transport_failure"
+	};
+}
+//#endregion
+//#region src/deepai/historySnapshot.ts
+const historyDigest = (value) => NodeCrypto.createHash("sha256").update(value).digest("hex");
+const serializeHistoryValue = (value) => JSON.stringify(value);
+const parseHistoryManifest = (value) => decodeHistoryManifest(JSON.parse(value));
+const encodeMessage = encodeSync(OrchestrationV2ConversationMessageJson);
+const encodeItem = encodeSync(OrchestrationV2TurnItemJson);
+function encodeNativeDisplay(messages, turnItems) {
+	return {
+		messages: messages.map((m) => encodeMessage(m)),
+		turnItems: turnItems.map((item) => encodeItem(capBackupItem(item)))
+	};
+}
+const BACKUP_TOOL_TEXT_BYTES = 2e4;
+const capText = (value) => {
+	if (typeof value !== "string") return value;
+	if (value.length <= BACKUP_TOOL_TEXT_BYTES && Buffer.byteLength(value) <= BACKUP_TOOL_TEXT_BYTES) return value;
+	const prefix = Buffer.from(value.slice(0, BACKUP_TOOL_TEXT_BYTES).replace(/[\uD800-\uDBFF]$/, ""));
+	let end = Math.min(prefix.length, BACKUP_TOOL_TEXT_BYTES);
+	while (end < prefix.length && (prefix[end] & 192) === 128) end--;
+	return `${prefix.subarray(0, end).toString("utf8")}\n… truncated in backup`;
+};
+const capValue = (value) => {
+	if (typeof value === "string") return capText(value);
+	if (value === null || typeof value !== "object") return value;
+	const json = JSON.stringify(value);
+	return Buffer.byteLength(json) > BACKUP_TOOL_TEXT_BYTES ? capText(json) : value;
+};
+/** The backup is for reading a chat on another device, so each tool input and output keeps
+* about 20 KB. Messages are never cut; the full activity stays in local history.
+*/
+function capBackupItem(item) {
+	switch (item.type) {
+		case "command_execution": return {
+			...item,
+			input: capText(item.input),
+			output: capText(item.output)
+		};
+		case "dynamic_tool": return {
+			...item,
+			input: capValue(item.input),
+			output: capValue(item.output)
+		};
+		case "file_change": return {
+			...item,
+			diffStr: capText(item.diffStr),
+			oldStr: capText(item.oldStr),
+			newStr: capText(item.newStr)
+		};
+		case "subagent": return {
+			...item,
+			prompt: capText(item.prompt),
+			progress: capText(item.progress),
+			result: capText(item.result)
+		};
+		default: return item;
+	}
+}
+function decodeHistoryRows(rows) {
+	const plain = [];
+	const chunks = [];
+	let digest = "", count = 0, damaged = false;
+	for (const row of rows) {
+		const match = /^<!--deepai-code-history:1:([a-f0-9]{64}):(\d+):(\d+):([A-Za-z0-9+/=]+)-->$/.exec(row.content);
+		if (!match) {
+			if (row.content.startsWith("<!--deepai-code-history:")) damaged = true;
+			else plain.push(row);
+			continue;
+		}
+		const index = Number(match[2]), n = Number(match[3]);
+		if (n < 1 || n > 500 || index >= n || digest && (digest !== match[1] || count !== n) || chunks[index] !== void 0) {
+			damaged = true;
+			continue;
+		}
+		digest = match[1];
+		count = n;
+		chunks[index] = match[4];
+	}
+	if (!digest) return {
+		plain,
+		damaged
+	};
+	if (damaged || chunks.filter((x) => x !== void 0).length !== count || historyDigest(chunks.join("")) !== digest) return {
+		plain,
+		damaged: true
+	};
+	try {
+		return {
+			plain,
+			value: JSON.parse(NodeZlib.gunzipSync(Buffer.from(chunks.join(""), "base64"), { maxOutputLength: 33554432 }).toString()),
+			damaged: false
+		};
+	} catch {
+		return {
+			plain,
+			damaged: true
+		};
+	}
+}
+/** The deployed DeepAI history format: readable rows and bounded, compressed display metadata. */
+function encodeHistoryRows(plain, value) {
+	return packHistoryRows(plain, NodeZlib.gzipSync(historyJson(value)));
+}
+const gzip = NodeUtil.promisify(NodeZlib.gzip);
+/** The same rows, compressed off the event loop: a long chat's backup is megabytes. */
+const encodeHistoryRowsAsync = async (plain, value) => packHistoryRows(plain, await gzip(historyJson(value)));
+function historyJson(value) {
+	const json = JSON.stringify(value);
+	if (Buffer.byteLength(json) > 33554432) throw new Error("History exceeds backup limit; local history is retained.");
+	return json;
+}
+function packHistoryRows(plain, compressed) {
+	const encoded = compressed.toString("base64");
+	const hash = historyDigest(encoded);
+	const width = 9e4;
+	const count = Math.ceil(encoded.length / width);
+	const rows = [];
+	for (const row of plain) {
+		if (!row.content.length) rows.push(row);
+		for (let offset = 0; offset < row.content.length; offset += width) rows.push({
+			role: row.role,
+			content: row.content.slice(offset, offset + width)
+		});
+	}
+	for (let i = 0; i < count; i++) rows.push({
+		role: "assistant",
+		content: `<!--deepai-code-history:1:${hash}:${i}:${count}:${encoded.slice(i * width, (i + 1) * width)}-->`
+	});
+	if (rows.length > 2e3 || Buffer.byteLength(JSON.stringify(rows)) > 47185920) throw new Error("History exceeds backup limit; local history is retained.");
+	return rows;
+}
+/** A snapshot as `sessions/save_records` takes it. `content` is the metadata and the new records
+* when what the server holds (`sent`) is still the start of every collection, and the whole
+* snapshot otherwise. `held` is what the server holds after the save. There is no `content` for
+* a chat outside the endpoint's bounds (20,000 records with unique ids, 64 KiB of metadata,
+* 32 MiB), which goes up through `sessions/save`.
+*/
+function encodeHistoryRecords(snapshot, sent) {
+	const { messages, t3: { messages: native, turnItems, files, ...t3 }, ...root } = snapshot;
+	const metadata = {
+		...root,
+		t3
+	};
+	const held = {};
+	const changes = [];
+	let bytes = Buffer.byteLength(JSON.stringify(metadata));
+	let fits = bytes <= 65536;
+	let appended = sent !== void 0;
+	for (const [collection, list] of Object.entries({
+		messages,
+		native_messages: native,
+		turn_items: turnItems,
+		files
+	})) {
+		const json = JSON.stringify(list);
+		const digest = historyDigest(json);
+		held[collection] = {
+			count: list.length,
+			digest
+		};
+		bytes += Buffer.byteLength(json);
+		if (new Set(list.map((entry) => entry.id)).size !== list.length || list.some((entry) => typeof entry.id !== "string" || !entry.id || entry.id.length > 200)) fits = false;
+		const before = sent?.[collection];
+		if (before && before.count <= list.length && before.digest === (before.count === list.length ? digest : historyDigest(JSON.stringify(list.slice(0, before.count))))) for (const value of list.slice(before.count)) changes.push({
+			collection,
+			id: value.id,
+			value
+		});
+		else appended = false;
+	}
+	if (bytes + 256 > 33554432 || Object.values(held).reduce((total, { count }) => total + count, 0) > 2e4) fits = false;
+	return {
+		metadata,
+		held,
+		content: !fits ? void 0 : appended && changes.length <= 5e3 ? {
+			metadata,
+			changes
+		} : { snapshot }
+	};
+}
+function displayHistoryMessage(message, images) {
+	return {
+		id: message.id,
+		role: message.role,
+		text: message.text,
+		toolCalls: [],
+		activity: [],
+		elapsedMs: 0,
+		sentAt: toEpochMillis(message.creat

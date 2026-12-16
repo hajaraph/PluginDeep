@@ -56,6 +56,11 @@ test('compactionFor suit les seuils par modèle de pi', () => {
   })
   assert.deepEqual(compactionFor(pi, 'claude-haiku-5-5'), { triggerTokens: 68000, keepRecentTokens: 8000 })
   assert.deepEqual(compactionFor(pi, 'deepai-cyber'), { triggerTokens: 260000, keepRecentTokens: 20000 })
-  assert.equal(compactionFor(pi, 'modele-sans-seuil'), undefined)
+  // Sans seuil Desktop : plus de compaction silencieusement désactivée, repli sur la fenêtre du modèle.
+  assert.deepEqual(compactionFor(pi, 'modele-renomme', 500000), { triggerTokens: 320000, keepRecentTokens: 20000 })
+  assert.deepEqual(compactionFor(pi, 'modele-petit', 100000), { triggerTokens: 75000, keepRecentTokens: 20000 })
+  // Un seuil Desktop trop grand pour la fenêtre du modèle est plafonné.
+  assert.deepEqual(compactionFor(pi, 'deepai-cyber', 200000), { triggerTokens: 180000, keepRecentTokens: 20000 })
+  assert.equal(compactionFor(pi, 'modele-sans-fenetre'), undefined)
   assert.equal(compactionFor({}, 'claude-haiku-5-5'), undefined)
 })

@@ -23,7 +23,7 @@ function sseResponse(frames) {
   return new Response(text, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
 }
 
-test('niveaux Think par modèle : capacités Desktop, Max et Extra High seulement si supportés', () => {
+test('niveaux Think par famille : capacités Desktop, Max et Extra High seulement si supportés', () => {
   assert.deepEqual(effortsForModel({ reasoning: false }).map(e => e.id), [])
   assert.deepEqual(effortsForModel({ reasoning: true }).map(e => e.id),
     ['off', 'minimal', 'low', 'medium', 'high'])
@@ -34,8 +34,37 @@ test('niveaux Think par modèle : capacités Desktop, Max et Extra High seulemen
     ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
   assert.deepEqual(effortsForModel({ id: 'deepseek-v4.1-flash', reasoning: true }).map(e => e.id),
     ['off', 'low', 'high', 'max'])
+  // DeepSeek V4.1 Flash 1017 comme Fast : mêmes niveaux
+  assert.deepEqual(effortsForModel({ id: 'deepseek-v4.1-flash-fast', reasoning: true }).map(e => e.id),
+    ['off', 'low', 'high', 'max'])
+  // Nouveau modèle absent de la table : échelle implicite, jamais xhigh/max
+  assert.deepEqual(effortsForModel({ id: 'nouveau-modele', reasoning: true }).map(e => e.id),
+    ['off', 'minimal', 'low', 'medium', 'high'])
+  // qwen : low et high (high mappé sur xhigh côté requête)
+  assert.deepEqual(effortsForModel({ id: 'qwen-3.8-flash', reasoning: true }).map(e => e.id),
+    ['low', 'high'])
+  // mimo : off/high seulement
+  assert.deepEqual(effortsForModel({ id: 'mimo-2.6-pro', reasoning: true }).map(e => e.id),
+    ['off', 'high'])
+  // claude fable : pas de off
+  assert.deepEqual(effortsForModel({ id: 'claude-fable-5-2', reasoning: true }).map(e => e.id),
+    ['minimal', 'low', 'medium', 'high'])
   assert.equal(defaultEffort({ reasoning: true }), 'medium')
   assert.equal(defaultEffort({ id: 'deepseek-v4.1-flash', reasoning: true }), 'high')
+  assert.equal(defaultEffort({ id: 'deepseek-v4.1-flash-fast', reasoning: true }), 'high')
+  // Snapshots datées (id stable, nom avec version) : mêmes efforts que le modèle de base
+  assert.deepEqual(effortsForModel({ id: 'deepseek-v4.1-flash-1214', reasoning: true }).map(e => e.id),
+    ['off', 'low', 'high', 'max'])
+  assert.deepEqual(effortsForModel({ id: 'deepseek-v4.1-flash-fast-1017', reasoning: true }).map(e => e.id),
+    ['off', 'low', 'high', 'max'])
+  assert.equal(defaultEffort({ id: 'deepseek-v4.1-flash-1214', reasoning: true }), 'high')
+  // Modèles renommés d'une même famille : le profil familial s'applique sans table d'ids
+  assert.deepEqual(effortsForModel({ id: 'gpt-6.3-astra', reasoning: true }).map(e => e.id),
+    ['off', 'low', 'medium', 'high'])
+  assert.deepEqual(effortsForModel({ id: 'qwen-4-35b-a3b', reasoning: true }).map(e => e.id),
+    ['low', 'high'])
+  assert.deepEqual(effortsForModel({ id: 'glm-5.4', reasoning: true }).map(e => e.id),
+    ['low', 'high'])
   assert.equal(isFreeModel({ theosPerRequest: '0' }), true)
   assert.equal(isFreeModel({ theosPerRequest: '12', premier: true }), false)
   assert.deepEqual(laneCandidates('8').slice(0, 3), ['8', '9', '10'])
@@ -228,4 +257,44 @@ test('outils : tool_calls streamés assemblés, corps avec tools et historiques 
   const tool = sent.find(m => m.role === 'tool')
   assert.equal(tool.tool_call_id, 'call_1')
   assert.equal(tool.content, '1| salut')
+})
+
+test('images : envoyées en image_url aux modèles multimodaux, jamais aux autres', async () => {
+  const bodies = []
+  const client = new DeepAIClient({
+    fetch: async (url, options) => url.endsWith('/theos') ?
+      jsonResponse(200, {}) : (bodies.push(JSON.parse(options.body)), sseResponse([]))
+  })
+  const image = { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' }
+  const user = { role: 'user', content: 'Regarde', images: [image] }
+  await client.chat({ model: { id: 'm1', reasoning: true, input: ['text', 'image'] }, messages: [user] })
+  await client.chat({ model: { id: 'm1', reasoning: true, input: ['text'] }, messages: [user] })
+  await client.chat({ model: { id: 'm1', reasoning: true, input: ['text', 'image'] }, messages: [user], tools: [{ type: 'function', function: { name: 'f', parameters: {} } }] })
+  const multimodal = bodies[0].messages.find(m => m.role === 'user')
+  assert.deepEqual(multimodal.content, [
+    { type: 'text', text: 'Regarde' },
+    { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } }
+  ])
+  assert.equal(bodies[1].messages.find(m => m.role === 'user').content, 'Regarde')
+  // Le fallback Desktop conserve les images.
+  const stripped = bodies[2]
+  assert.ok(Array.isArray(stripped.messages.find(m => m.role === 'user').content))
+})
+
+test('images Responses API : input_image en data URL', async () => {
+  const bodies = []
+  const client = new DeepAIClient({
+    fetch: async (url, options) => url.endsWith('/theos') ?
+      jsonResponse(200, {}) : (bodies.push(JSON.parse(options.body)), sseResponse([]))
+  })
+  await client.chat({
+    model: { id: 'm1', reasoning: true, input: ['text', 'image'], api: 'openai-responses' },
+    messages: [{ role: 'user', content: 'Lis', images: [{ data: 'AAAA', mimeType: 'image/jpeg' }] }]
+  })
+  const body = bodies[0]
+  const user = body.input.find(item => item.role === 'user')
+  assert.deepEqual(user.content, [
+    { type: 'input_text', text: 'Lis' },
+    { type: 'input_image', detail: 'auto', image_url: 'data:image/jpeg;base64,AAAA' }
+  ])
 })

@@ -282,6 +282,8 @@
   "aucun": "none",
   "Aucun modèle DeepAI reçu.": "No DeepAI models received.",
   "Images indisponibles en chat direct pour le moment.": "Images are not available in direct chat yet.",
+  "Ce modèle ne lit pas les images.": "This model does not read images.",
+  "Ce modèle ne lit pas les images. Choisissez un modèle multimodal ou retirez l’image.": "This model does not read images. Choose a multimodal model or remove the image.",
   "Génération interrompue.": "Generation stopped.",
   "PluginDeep veut exécuter un outil": "PluginDeep wants to run a tool",
   "Autoriser": "Allow",

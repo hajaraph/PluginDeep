@@ -2,7 +2,8 @@ const assert = require('node:assert/strict')
 const { test } = require('node:test')
 const {
   SUMMARY_PREFIX, slugForCwd, piSessionsDir, sessionHeader, piEntry,
-  parsePiSession, piUserEntry, piAssistantEntry, piToolResultEntry
+  parsePiSession, piUserEntry, piAssistantEntry, piToolResultEntry,
+  titleFromContent, userContent
 } = require('./pi-history')
 
 test('slug du cwd comme les dossiers sessions du Desktop', () => {
@@ -105,4 +106,25 @@ test('parse repart du résumé marqué dans l’historique', () => {
   assert.equal(parsed.messages.length, 2)
   assert.equal(parsed.messages[0].content, SUMMARY_PREFIX + '\nRésumé local')
   assert.equal(parsed.messages[1].content, 'suite')
+})
+
+test('titres : les marqueurs [Image: …] et <t3_context> ne polluent plus le nom de session', () => {
+  const content = [{
+    type: 'text',
+    text: 'peut tu renforcé les outils car parfois [Image: {5041E8EE-1111}.png; ref=image_abc] car on ça alors\n\n<t3_context version="1">\n<context kind="image" id="image_abc">\nname: x.png\n</context>\n</t3_context>'
+  }, { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' }]
+  const title = titleFromContent(content)
+  assert.equal(title, 'peut tu renforcé les outils car parfois  car on ça alors')
+  assert.equal(titleFromContent('premier\nsecond'), 'premier')
+  assert.equal(titleFromContent(''), '')
+})
+
+test('images : parser ne perd pas les blocs image et les conserve hors du texte', () => {
+  const content = userContent('Regarde', [{ data: 'iVBORw0KGgo=', mimeType: 'image/png' }])
+  const entry = piEntry('message', null, { message: { role: 'user', content, timestamp: 1 } })
+  const parsed = parsePiSession([sessionHeader('id-11', 'd:\\X'), entry].map(e => JSON.stringify(e)).join('\n'))
+  assert.equal(parsed.messages[0].content, 'Regarde')
+  assert.deepEqual(parsed.messages[0].images, [{ type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' }])
+  const onlyImage = piUserEntry(null, '', [{ data: 'AAAA', mimeType: 'image/png' }])
+  assert.deepEqual(onlyImage.message.content, [{ type: 'image', data: 'AAAA', mimeType: 'image/png' }])
 })
