@@ -8,7 +8,6 @@ const MAX_CHARS = 12000
 const MAX_MATCHES = 30
 const MAX_LIST = 200
 const MAX_SCAN = 20000
-const SKIP_DIRS = new Set(['.git', 'node_modules', '.ssh', '.codegraph'])
 
 const TOOL_KIND = {
   read_file: 'read', list_files: 'read', search: 'read',
@@ -210,7 +209,7 @@ async function workspaceFiles(root) {
     try { entries = await readdir(dir, { withFileTypes: true }) } catch { continue }
     for (const entry of entries) {
       if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(entry.name)) stack.push(join(dir, entry.name))
+        stack.push(join(dir, entry.name))
       } else if (entry.isFile()) {
         found.push(join(dir, entry.name))
         if (found.length >= MAX_SCAN) break
