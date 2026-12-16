@@ -1,4 +1,5 @@
 .github/**
+rea/**
 .codegraph/**
 *.vsix
 *.test.js

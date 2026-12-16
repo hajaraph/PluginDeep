@@ -1,1 +1,150 @@
-{"name":"plugin-deep","displayName":"PluginDeep","description":"Chat indépendant pour DeepAI Code dans la barre latérale de VS Code et VSCodium sous Windows. Le panneau communique directement avec l’API DeepAI, sans lancer Desktop.","version":"0.7.49","publisher":"plugindeep-local","engines":{"vscode":"^1.85.0"},"categories":["Other"],"main":"./extension.js","icon":"media/logo.png","repository":{"type":"git","url":"https://github.com/hajaraph/PluginDeep"},"scripts":{"test":"node --test","package":"npx --yes @vscode/vsce@3 package"},"license":"MIT","activationEvents":["pluginDeep.attach","pluginDeep.chatOpen","pluginDeep.copy","pluginDeep.deepaiLogin","pluginDeep.deepaiStatus","pluginDeep.deepaiLogout","pluginDeep.deepaiOpenDirect","pluginDeep.deepaiModels","pluginDeep","pluginDeep.chat"],"capabilities":{"untrustedWorkspaces":{"supported":false}},"dependencies":{"diff":"9.0.0","highlight.js":"11.12.0","markdown-it":"15.0.3"},"contributes":{"viewsContainers":{"activitybar":[{"id":"pluginDeep","title":"PluginDeep","icon":"logo.svg"}]},"views":{"pluginDeep":[{"type":"webview","id":"pluginDeep.chat","name":"DeepAI Code"}]},"commands":[{"category":"PluginDeep","title":"%attach%","icon":"$(attach)","command":"pluginDeep.attach"},{"command":"pluginDeep.chatOpen","category":"PluginDeep","title":"%chatOpen%"},{"command":"pluginDeep.copy","category":"PluginDeep","title":"%copy%","icon":"$(copy)"},{"command":"pluginDeep.deepaiLogin","category":"PluginDeep","title":"%deepaiLogin%","icon":"$(sign-in)"},{"command":"pluginDeep.deepaiStatus","category":"PluginDeep","title":"%deepaiStatus%","icon":"$(account)"},{"command":"pluginDeep.deepaiLogout","category":"PluginDeep","title":"%deepaiLogout%","icon":"$(sign-out)"},{"command":"pluginDeep.deepaiOpenDirect","category":"PluginDeep","title":"%deepaiOpenDirect%","icon":"$(comment-discussion)"},{"command":"pluginDeep.deepaiModels","category":"PluginDeep","title":"%deepaiModels%","icon":"$(list-unordered)"}],"menus":{"view/title":[{"command":"pluginDeep.copy","when":"view == pluginDeep.chat && pluginDeep.open","group":"editor@0"}],"editor/context":[{"when":"editorHasSelection","group":"navigation@98","command":"pluginDeep.attach"},{"command":"pluginDeep.copy","when":"editorHasSelection","group":"navigation@99"}]},"configuration":{"title":"PluginDeep","properties":{"pluginDeep.agent.maxSteps":{"type":"number","default":0,"minimum":0,"description":"Nombre maximal d’étapes d’outils par message pour l’agent direct (0 = illimité)."}}}},"extensionKind":["ui"]}
+{
+  "name": "plugin-deep",
+  "displayName": "PluginDeep",
+  "description": "Chat indépendant pour DeepAI Code dans la barre latérale de VS Code et VSCodium sous Windows. Le panneau communique directement avec l’API DeepAI, sans lancer Desktop.",
+  "version": "0.7.50",
+  "publisher": "plugindeep",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./extension.js",
+  "icon": "media/logo.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hajaraph/PluginDeep"
+  },
+  "scripts": {
+    "test": "node --test",
+    "package": "npx --yes @vscode/vsce@3 package"
+  },
+  "license": "MIT",
+  "activationEvents": [
+    "pluginDeep.attach",
+    "pluginDeep.chatOpen",
+    "pluginDeep.copy",
+    "pluginDeep.deepaiLogin",
+    "pluginDeep.deepaiStatus",
+    "pluginDeep.deepaiLogout",
+    "pluginDeep.deepaiOpenDirect",
+    "pluginDeep.deepaiModels",
+    "pluginDeep",
+    "pluginDeep.chat"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  },
+  "dependencies": {
+    "diff": "9.0.0",
+    "highlight.js": "11.12.0",
+    "markdown-it": "15.0.3"
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "pluginDeep",
+          "title": "PluginDeep",
+          "icon": "logo.svg"
+        }
+      ]
+    },
+    "views": {
+      "pluginDeep": [
+        {
+          "type": "webview",
+          "id": "pluginDeep.chat",
+          "name": "DeepAI Code"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "category": "PluginDeep",
+        "title": "%attach%",
+        "icon": "$(attach)",
+        "command": "pluginDeep.attach"
+      },
+      {
+        "command": "pluginDeep.chatOpen",
+        "category": "PluginDeep",
+        "title": "%chatOpen%"
+      },
+      {
+        "command": "pluginDeep.copy",
+        "category": "PluginDeep",
+        "title": "%copy%",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "pluginDeep.deepaiLogin",
+        "category": "PluginDeep",
+        "title": "%deepaiLogin%",
+        "icon": "$(sign-in)"
+      },
+      {
+        "command": "pluginDeep.deepaiStatus",
+        "category": "PluginDeep",
+        "title": "%deepaiStatus%",
+        "icon": "$(account)"
+      },
+      {
+        "command": "pluginDeep.deepaiLogout",
+        "category": "PluginDeep",
+        "title": "%deepaiLogout%",
+        "icon": "$(sign-out)"
+      },
+      {
+        "command": "pluginDeep.deepaiOpenDirect",
+        "category": "PluginDeep",
+        "title": "%deepaiOpenDirect%",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "pluginDeep.deepaiModels",
+        "category": "PluginDeep",
+        "title": "%deepaiModels%",
+        "icon": "$(list-unordered)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "pluginDeep.copy",
+          "when": "view == pluginDeep.chat && pluginDeep.open",
+          "group": "editor@0"
+        }
+      ],
+      "editor/context": [
+        {
+          "when": "editorHasSelection",
+          "group": "navigation@98",
+          "command": "pluginDeep.attach"
+        },
+        {
+          "command": "pluginDeep.copy",
+          "when": "editorHasSelection",
+          "group": "navigation@99"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "PluginDeep",
+      "properties": {
+        "pluginDeep.agent.maxSteps": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "description": "Nombre maximal d’étapes d’outils par message pour l’agent direct (0 = illimité)."
+        }
+      }
+    }
+  },
+  "extensionKind": [
+    "ui"
+  ]
+}
