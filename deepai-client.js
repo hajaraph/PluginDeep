@@ -248,8 +248,8 @@ function wireContent(message, supportsImages) {
   const images = supportsImages && Array.isArray(message.images) ? message.images : []
   if (!images.length) return text
   return [
-    ...(text ? [{ type: 'text', text }] : []),
-    ...images.map(image => ({ type: 'image_url', image_url: { url: dataUrlFor(image) } }))
+    ...images.map(image => ({ type: 'image_url', image_url: { url: dataUrlFor(image) } })),
+    ...(text ? [{ type: 'text', text }] : [])
   ]
 }
 
@@ -258,8 +258,8 @@ function responsesContent(message, supportsImages) {
   const images = supportsImages && Array.isArray(message.images) ? message.images : []
   if (!images.length) return text
   return [
-    ...(text ? [{ type: 'input_text', text }] : []),
-    ...images.map(image => ({ type: 'input_image', detail: 'auto', image_url: dataUrlFor(image) }))
+    ...images.map(image => ({ type: 'input_image', detail: 'auto', image_url: dataUrlFor(image) })),
+    ...(text ? [{ type: 'input_text', text }] : [])
   ]
 }
 

@@ -254,7 +254,6 @@ function renderContext(context) {
   const fill = meter.querySelector('.fill')
   fill.style.strokeDasharray = String(Math.max(ratio * 100, 0.01)) + ' 100'
   const compact = value => value >= 1000 ? (value / 1000).toFixed(value >= 100000 ? 0 : 1).replace(/\.0$/, '') + 'k' : String(value)
-  meter.querySelector('.context-text').textContent = percent + '%'
   meter.title = t('Contexte utilisé') + ' : ' + compact(used) + ' / ' + compact(total) +
     ' (' + percent + '%)' + (context?.window ? ' · ' + compact(context.window) : '')
   meter.setAttribute('aria-label', meter.title)

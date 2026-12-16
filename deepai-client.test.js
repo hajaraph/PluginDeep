@@ -272,8 +272,8 @@ test('images : envoyées en image_url aux modèles multimodaux, jamais aux autre
   await client.chat({ model: { id: 'm1', reasoning: true, input: ['text', 'image'] }, messages: [user], tools: [{ type: 'function', function: { name: 'f', parameters: {} } }] })
   const multimodal = bodies[0].messages.find(m => m.role === 'user')
   assert.deepEqual(multimodal.content, [
-    { type: 'text', text: 'Regarde' },
-    { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } }
+    { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } },
+    { type: 'text', text: 'Regarde' }
   ])
   assert.equal(bodies[1].messages.find(m => m.role === 'user').content, 'Regarde')
   // Le fallback Desktop conserve les images.
@@ -294,7 +294,7 @@ test('images Responses API : input_image en data URL', async () => {
   const body = bodies[0]
   const user = body.input.find(item => item.role === 'user')
   assert.deepEqual(user.content, [
-    { type: 'input_text', text: 'Lis' },
-    { type: 'input_image', detail: 'auto', image_url: 'data:image/jpeg;base64,AAAA' }
+    { type: 'input_image', detail: 'auto', image_url: 'data:image/jpeg;base64,AAAA' },
+    { type: 'input_text', text: 'Lis' }
   ])
 })

@@ -693,6 +693,12 @@ function activate(context) {
     }
   }
 
+  // Détecte un modèle qui prétend ne pas voir l’image qui lui a été envoyée en data URL.
+  function deniedImage(text) {
+    return /(ne\s+vois\s+pas|l['’]?impossible\s+de\s+voir|can(?:no|')t\s+see|don['’]?t\s+see|do\s+not\s+see|unable\s+to\s+see|not\s+able\s+to\s+see|je ne peux pas voir|impossible de lire)/i.test(String(text || '')) &&
+      /(image|photo|screenshot|capture|pièce jointe|attachment)/i.test(String(text || ''))
+  }
+
   async function agentSystemPrompt() {
     const folder = currentFolder()
     const context = await loadAgentsContext(folder).catch(() => '')
@@ -920,6 +926,18 @@ function activate(context) {
         assistantRow.streaming = false
         const calls = (result.toolCalls || []).filter(call => call.name)
         if (!calls.length) {
+          if (apiImages.length && !session.imageRetried && deniedImage(output)) {
+            session.imageRetried = true
+            assistantRow.text = ''
+            assistantRow.markdownHtml = ''
+            post({ messages: [{ ...assistantRow }] })
+            apiMessages.push({
+              role: 'user',
+              content: t('L’image est bien jointe à ce message sous forme de data URL (bloc image). Regarde-la directement : décris ce qu’elle montre et réponds à la demande, sans dire que tu ne la vois pas.')
+            })
+            continue
+          }
+          session.imageRetried = false
           if (session.piFile) {
             piAppendEntry(session, piAssistantEntry(session.piLastId, {
               text: output, reasoning: result.reasoning || '', toolCalls: [],
