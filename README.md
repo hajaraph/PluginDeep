@@ -29,7 +29,9 @@ Run npm run typecheck to check types, npm run compile to typecheck and create th
 
 ### Live activity and models
 
-The activity panel shows **Think** alongside tool calls. Click anywhere on a step header or use Enter or Space to toggle its details. File links still open files. Think shows the status, effort, elapsed time and any token count or short summary supplied by the provider. The elapsed time includes the wait for the first answer or tool call.
+The activity panel shows **Think** alongside tool calls. Click anywhere on a step header or use Enter or Space to toggle its details. File links still open files. Expand Think to read the reasoning text or summary the provider streams. Some models supply only a token count. The step header keeps the effort, token count and elapsed time when available.
+
+While the panel is visible, the header checks the DeepAI account balance about every 30 seconds. The signed change compares the last two readings and includes other activity on that account. Hover over the balance to see the time of the last reading. If a refresh fails, the last known amount is dimmed and the change disappears. An unknown balance appears as a dash.
 
 On Windows, automatic shell selection uses an installed Bash or sh for recognizable Unix searches such as `grep -rn "shared/" src --include="*.ts" | grep "import"`. The plugin selects the shell before approval and runs the command once. An explicit shell selection takes precedence.
 

@@ -55,6 +55,8 @@ interface CheckIn {
 }
 
 interface CheckInState {
+  reading?: { balance: number; change?: number; checkedAt: number; stale?: boolean }
+  pending?: Promise<void>
   challenge?: CheckIn
   notedAt: number
   attemptedAt: number
@@ -75,7 +77,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 // les lanes supérieures (8→14) puis redescend si besoin.
 const LANE_VERSION = '10'
 const APP_VERSION = '0.3.52'
-const CHECK_IN_MIN_INTERVAL_MS = 30000
+export const CHECK_IN_MIN_INTERVAL_MS = 30000
 const CHECK_IN_REFUSED_LOCK_MS = 6 * 60 * 60 * 1000
 const LANE_PROBE_COOLDOWN_MS = 60000
 
@@ -539,17 +541,34 @@ class DeepAIClient {
     } catch { return {} }
   }
 
-  async ensureCheckIn(signal?: AbortSignal): Promise<void> {
+  get theosReading() {
+    return this.#checkIns.get(this.apiKey)?.reading
+  }
+
+  async ensureCheckIn(signal?: AbortSignal, refreshBalance = false): Promise<void> {
     if (!this.apiKey) return
     const state = this.#state()
+    if (state.pending) return state.pending
     const now = Date.now()
     if (state.refusedUntil > 0 && now < state.refusedUntil) return
     const challenge = state.challenge
     const hasChallenge = isValidCheckIn(challenge)
     const needAck = hasChallenge && challenge.nonce !== state.ackedNonce
-    if (hasChallenge && !needAck && now - state.notedAt < (challenge.seconds * 1000) / 2) return
+    if (!refreshBalance && hasChallenge && !needAck && now - state.notedAt < (challenge.seconds * 1000) / 2) return
     if (state.attemptedAt > 0 && now - state.attemptedAt < CHECK_IN_MIN_INTERVAL_MS) return
-    try { await this.theos(signal) } catch { /* le check-in ne bloque pas l’inférence */ }
+    state.attemptedAt = now
+    state.pending = this.theos(signal).then(({ balance }) => {
+      const amount = typeof balance === 'string' && balance.trim() ? Number(balance) : balance
+      if (typeof amount !== 'number' || !Number.isFinite(amount)) {
+        if (state.reading) state.reading.stale = true
+        return
+      }
+      const change = state.reading ? amount - state.reading.balance : undefined
+      state.reading = { balance: amount, change, checkedAt: Date.now() }
+    }).catch(() => {
+      if (state.reading) state.reading.stale = true
+    }).finally(() => { state.pending = undefined })
+    return state.pending
   }
 
   #chatBody(options: ChatOptions & { modelId: string }): RequestBody {

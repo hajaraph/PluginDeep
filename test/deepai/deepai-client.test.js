@@ -2,7 +2,7 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { createHash } = require('node:crypto')
 const {
-  DeepAIClient, defaultEffort, detectMachineFingerprint, effortsForModel,
+  CHECK_IN_MIN_INTERVAL_MS, DeepAIClient, defaultEffort, detectMachineFingerprint, effortsForModel,
   isFreeModel, laneCandidates, machineFingerprint
 } = require('../../src/deepai/deepai-client.ts')
 
@@ -108,6 +108,39 @@ test('liste les modèles et sonde une nouvelle lane sur 426', async () => {
   assert.ok(lanesVues.includes('10') && lanesVues.includes('11'))
 })
 
+test('Theos partage le relevé, respecte le délai et sépare les soldes des comptes', async t => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const balances = [10, '7.5', null, 0, 15]
+  let count = 0
+  const client = new DeepAIClient({ fetch: async () => jsonResponse(200, {
+    balance: balances[count++], check_in: { nonce: NONCE, seconds: 600 }
+  }) })
+  const refresh = () => client.ensureCheckIn(undefined, true)
+  client.setApiKey('a')
+  await Promise.all([refresh(), client.ensureCheckIn(), refresh()])
+  assert.deepEqual(client.theosReading, { balance: 10, change: undefined, checkedAt: now })
+  now += CHECK_IN_MIN_INTERVAL_MS - 1
+  await refresh()
+  assert.equal(count, 1)
+  now++
+  await refresh()
+  assert.equal(client.theosReading.change, -2.5)
+  now += CHECK_IN_MIN_INTERVAL_MS
+  await refresh()
+  assert.equal(client.theosReading.balance, 7.5)
+  assert.equal(client.theosReading.stale, true)
+  now += CHECK_IN_MIN_INTERVAL_MS
+  await refresh()
+  assert.deepEqual(client.theosReading, { balance: 0, change: -7.5, checkedAt: now })
+  client.setApiKey('b')
+  assert.equal(client.theosReading, undefined)
+  await refresh()
+  assert.deepEqual(client.theosReading, { balance: 15, change: undefined, checkedAt: now })
+  client.setApiKey('')
+  assert.equal(client.theosReading, undefined)
+})
+
 test('chat streamé : check-in /theos, en-têtes, texte + réflexion + usage', async () => {
   const appels = []
   const fetchImpl = async (url, options) => {
@@ -139,6 +172,7 @@ test('chat streamé : check-in /theos, en-têtes, texte + réflexion + usage', a
   })
   assert.equal(result.text, 'Bonjour le monde')
   assert.equal(result.reasoning, 'réflexion ')
+  assert.deepEqual(reflexion, ['réflexion '])
   assert.deepEqual(morceaux, ['Bonjour ', 'le monde'])
   assert.equal(result.usage.total_tokens, 12)
 

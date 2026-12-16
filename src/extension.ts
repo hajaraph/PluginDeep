@@ -14,7 +14,7 @@ import { formatSelection } from './shared/helpers.ts'
 import { DEEPAI_SECRET_KEY, parseAccount, startDeepAISignIn, type DeepAIAccount, type SignInSession } from './deepai/deepai-auth.ts'
 import { thinkActivity } from './agent/think-activity.ts'
 import { ModelCatalog } from './deepai/model-catalog.ts'
-import { DeepAIClient, defaultEffort, detectMachineFingerprint, effortsForModel, isFreeModel } from './deepai/deepai-client.ts'
+import { CHECK_IN_MIN_INTERVAL_MS, DeepAIClient, defaultEffort, detectMachineFingerprint, effortsForModel, isFreeModel } from './deepai/deepai-client.ts'
 import { compactionFor, loadDesktopSettings } from './config/desktop-settings.ts'
 import { loadPluginSettings, savePluginSettings } from './config/plugin-settings.ts'
 import { connectMcp, mcpTurn, type McpConnection, type McpToolEntry } from './agent/mcp-client.ts'
@@ -113,6 +113,7 @@ export function activate(context: vscode.ExtensionContext): void {
   let view: vscode.WebviewView | undefined
   let directLogin: SignInSession | undefined
   let directClient: DeepAIClient | undefined
+  let theosTimer: ReturnType<typeof setTimeout> | undefined
   let modelCatalog: InstanceType<typeof ModelCatalog> | undefined
   let directSession: DirectSession | undefined
   let directOutput: vscode.OutputChannel | undefined
@@ -136,6 +137,7 @@ export function activate(context: vscode.ExtensionContext): void {
   }
 
   function disconnect(): void {
+    clearTimeout(theosTimer)
     generation++
     directSession?.abort?.abort()
     commands.executeCommand('setContext', 'pluginDeep.open', false)
@@ -272,6 +274,7 @@ export function activate(context: vscode.ExtensionContext): void {
   }
 
   function clearDirectAccount(): void {
+    clearTimeout(theosTimer)
     directSession?.abort?.abort()
     directSession = undefined
     directClient?.setApiKey('')
@@ -348,6 +351,18 @@ export function activate(context: vscode.ExtensionContext): void {
     return detail?.message || t('Requête DeepAI directe impossible.')
   }
 
+  async function watchTheos(): Promise<void> {
+    clearTimeout(theosTimer)
+    const client = directClient
+    const panel = view
+    if (!client || !panel?.visible || !directSession?.model) return
+    await client.ensureCheckIn(AbortSignal.timeout(8000), true)
+    if (client !== directClient || panel !== view || !panel.visible || !directSession?.model) return
+    post({ theos: client.theosReading ?? null })
+    clearTimeout(theosTimer)
+    theosTimer = setTimeout(watchTheos, CHECK_IN_MIN_INTERVAL_MS)
+  }
+
   function directState() {
     const folder = currentFolder()
     const session = directSession
@@ -356,6 +371,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const levels = effortsForModel(model)
     return {
       direct: true,
+      theos: directClient?.theosReading,
       ready: Boolean(session?.model), loading: false,
       sending: false, running: Boolean(session?.busy), runId: session?.turnId,
       phase: session?.busy ? 'waiting' : undefined,
@@ -684,6 +700,7 @@ export function activate(context: vscode.ExtensionContext): void {
     void ensureMcpTools(currentFolder(), profileForModel(directSession.model))
     commands.executeCommand('setContext', 'pluginDeep.open', true)
     post({ reset: true, connection: 'online', state: directState(), messages: directSession.rows })
+    void watchTheos()
   }
 
   function setDirectModel(request: { model?: string; effort?: string } | undefined): void {
@@ -961,7 +978,7 @@ export function activate(context: vscode.ExtensionContext): void {
         repeatHint = ''
         const result = await client.chat({
           model, effort, messages: apiMessages, tools, signal: session.abort.signal,
-          onReasoning: delta => think.preview(model.api === 'openai-responses' ? delta : undefined),
+          onReasoning: think.preview,
           onToolCall: () => think.finish(),
           onText: delta => {
             think.finish()
@@ -1164,6 +1181,7 @@ export function activate(context: vscode.ExtensionContext): void {
         if (directSession?.pending) return
         if (directSession?.model) {
           commands.executeCommand('setContext', 'pluginDeep.open', true)
+          void watchTheos()
           return post({ reset: true, connection: 'online', state: directState(), messages: directSession.rows || [] })
         }
         if (!account) {
@@ -1430,8 +1448,10 @@ export function activate(context: vscode.ExtensionContext): void {
       const listener = web.onDidReceiveMessage((data: WebviewMessage) => {
         receive(data).catch(() => post({ error: 'Action refusée ou interrompue. Vérifiez la conversation avant de réessayer.' }))
       })
+      const visibility = current.onDidChangeVisibility(() => { void watchTheos() })
       current.onDidDispose(() => {
         listener.dispose()
+        visibility.dispose()
         if (view === current) {
           view = undefined
           viewReady = false

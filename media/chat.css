@@ -29,6 +29,16 @@ header, .tools, #mode { display:flex; align-items:center }
 header { justify-content:space-between; gap:6px; padding:7px 14px 7px 7px; border-bottom:1px solid var(--vscode-sideBarSectionHeader-border, var(--border)) }
 #project { font-weight:500 }
 #project svg:first-child { color:var(--subtle) }
+#theos { display:flex; align-items:baseline; gap:5px; margin-left:auto; font-size:.9em; font-variant-numeric:tabular-nums; white-space:nowrap }
+#theos small { font-size:.95em; color:var(--subtle) }
+#theos[data-change=down] small { color:var(--vscode-charts-orange,#d69a6c) }
+#theos[data-change=up] small { color:var(--vscode-testing-iconPassed,#60be8f) }
+#theos.stale { color:var(--subtle) }
+@media(max-width:320px) {
+  #project .down { display:none }
+  #theos { gap:3px; font-size:.82em }
+  .header-actions { gap:0 }
+}
 #deepaiDirect { color:var(--subtle); white-space:nowrap; font-size:.88em; flex:none }
 #deepaiDirect.ready { color:var(--vscode-testing-iconPassed,#60be8f) }
 .header-actions { display:flex; align-items:center; gap:2px; flex:none }
@@ -233,6 +243,7 @@ details.progress[open] > summary::before { transform:rotate(90deg) }
 .activity-details[open] summary::after { transform:rotate(45deg) }
 .progress .activity-details pre { max-height:25vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; margin:0 4px 8px var(--step-indent); padding:6px }
 .progress .activity-details .read-output { white-space:pre; background:none; border:0; padding:4px 0 }
+.progress .activity-details .think-output { font:inherit; line-height:1.55; background:none; border:0; border-left:1px solid var(--border); border-radius:0; padding:4px 10px; overflow-anchor:none }
 .delete-thread:disabled::before,
 #activity-toggle[aria-expanded=true] ~ #steps li[data-status=running]::before {
   content:''; box-sizing:border-box; border:2px solid color-mix(in srgb,var(--accent) 25%,transparent);

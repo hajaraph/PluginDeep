@@ -38,10 +38,10 @@ function thinkActivity({ runId, id, effort, nextOrdinal, emit }: ThinkActivityOp
   function preview(delta = ''): void {
     if (end !== undefined) return
     const now = Date.now()
-    if (delta) detail = (detail + delta).slice(-300)
+    detail += delta
     if (!step) show()
     else {
-      if (!delta || (lastPreview && now - lastPreview < 400)) return
+      if (!delta || (lastPreview !== undefined && now - lastPreview < 150)) return
       emit({ ...step, status: 'running', detail })
     }
     lastPreview = now

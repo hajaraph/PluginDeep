@@ -144,6 +144,36 @@ function renderQueue() {
   }
 }
 
+function renderTheos(reading) {
+  const meter = $('#theos')
+  meter.hidden = connection !== 'online' || !state.direct
+  const balance = meter.firstElementChild
+  const change = meter.lastElementChild
+  if (meter.hidden || !Number.isFinite(reading?.balance)) {
+    balance.textContent = meter.hidden ? '' : '— Theos'
+    change.textContent = ''
+    meter.title = t('Solde Theos indisponible.')
+    meter.setAttribute('aria-label', meter.title)
+    return
+  }
+  const locale = document.documentElement.lang
+  const format = new Intl.NumberFormat(locale, { maximumFractionDigits: 6 })
+  const delta = reading.stale ? undefined : reading.change
+  const amount = format.format(reading.balance) + ' Theos'
+  const variation = Number.isFinite(delta) ? (delta > 0 ? '+' : '') + format.format(delta) : ''
+  const time = new Date(reading.checkedAt).toLocaleTimeString(locale)
+  meter.title = [
+    t('Solde relevé à {time}').replace('{time}', time),
+    reading.stale && t('Actualisation impossible. Dernier solde connu.'),
+    variation && t('Variation depuis le relevé précédent') + ' · ' + variation + ' Theos'
+  ].filter(Boolean).join('\n')
+  meter.setAttribute('aria-label', amount + ' · ' + meter.title)
+  meter.classList.toggle('stale', Boolean(reading.stale))
+  meter.dataset.change = delta < 0 ? 'down' : delta > 0 ? 'up' : ''
+  balance.textContent = amount
+  change.textContent = delta ? variation : ''
+}
+
 function updateActivity() {
   if (activity.inert) return
   activity.hidden = !state.running
@@ -671,14 +701,17 @@ function showRead(pre, path, output) {
   pre.textContent = output.startsWith(path + '\n') ? output : path + '\n\n' + output
 }
 
-function thinkDetails({ status, effort, tokens, elapsed, detail }) {
-  return [
-    t('État') + ' · ' + t(stepStatus[status] || 'En cours'),
-    effort && t('Niveau de réflexion') + ' · ' + effortLabel(effort),
-    tokens > 0 && t('Jetons') + ' · ' + tokens,
-    Number.isFinite(elapsed) && t('Durée') + ' · ' + (elapsed < 1000 ? elapsed + ' ms' : duration(elapsed)),
-    detail && '\n' + t('Résumé du modèle') + '\n' + detail
-  ].filter(Boolean).join('\n')
+function showThink(pre, { status, detail }, previous) {
+  pre.className = 'think-output'
+  if (!detail?.trim()) {
+    pre.textContent = status === 'running' ? '…' : t('Ce modèle n’a transmis aucun texte de réflexion.')
+    return
+  }
+  const follow = pre.scrollHeight - pre.clientHeight - pre.scrollTop < 24
+  if (previous?.trim() && detail.startsWith(previous) && pre.firstChild) {
+    pre.firstChild.appendData(detail.slice(previous.length))
+  } else pre.textContent = detail
+  if (follow && pre.clientHeight) pre.scrollTop = pre.scrollHeight
 }
 
 function revealStep(row) {
@@ -776,11 +809,12 @@ function renderStep(row, animate, previousStep) {
     else summary.append(caption)
   }
   summary.setAttribute('aria-label', t('Détails') + ' · ' + caption.textContent)
-  const extra = thinking ? thinkDetails(row.step) : [toolInput && t('Arguments') + ':\n' + toolInput,
+  const extra = [toolInput && t('Arguments') + ':\n' + toolInput,
     cwd && t('Répertoire') + ': ' + cwd,
     Number.isInteger(exitCode) && t('Code de sortie') + ': ' + exitCode,
     output && t('Sortie') + ':\n' + output].filter(Boolean).join('\n\n')
-  if (readOutput != null) showRead(pre, path, readOutput)
+  if (thinking) showThink(pre, row.step, previousStep?.detail)
+  else if (readOutput != null) showRead(pre, path, readOutput)
   else if (!pre.classList.contains('read-output')) pre.textContent = extra || t(stepStatus[status] || 'En attente')
   row.dataset.status = status
   row.title = t(stepStatus[status]) || ''
@@ -1487,6 +1521,10 @@ input.addEventListener('paste', event => {
 })
 
 window.addEventListener('message', ({ data }) => {
+  if ('theos' in data) {
+    state.theos = data.theos
+    return renderTheos(data.theos)
+  }
   if (data.blockDone) {
     const row = rows.get(data.id)
     const button = data.blockDone === 'copyReply' ? row?.querySelector('.copyReply') :
@@ -1559,7 +1597,10 @@ window.addEventListener('message', ({ data }) => {
     state = data.state
     if (menu?.button === $('#model') && state.modelsExpireAt !== previousExpiry) modelMenu()
   }
-  if (data.state || data.connection) renderQueue()
+  if (data.state || data.connection) {
+    renderTheos(state.theos)
+    renderQueue()
+  }
   if (data.reset || state.running) finishCollapse?.()
   if (data.reset) {
     resizeActivity?.cancel()
