@@ -204,7 +204,7 @@ article button.done::before { content:'✓'; font-size:1.3em }
 .progress summary { cursor:pointer; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; padding:3px 0 }
 .progress summary:focus-visible { outline:1px solid var(--vscode-focusBorder); outline-offset:-1px }
 .activity-list { list-style:none; margin:4px 0 0; padding:0; max-height:30vh; overflow:auto }
-.activity-list li { position:relative; padding:4px 4px 4px 23px; line-height:1.5 }
+.activity-list li { --step-indent:23px; position:relative; line-height:1.5 }
 .progress > summary svg { vertical-align:middle; margin:0 6px 2px 0 }
 details.progress > summary { list-style:none }
 details.progress > summary::before {
@@ -213,6 +213,7 @@ details.progress > summary::before {
 }
 details.progress[open] > summary::before { transform:rotate(90deg) }
 .progress li > svg { position:absolute; top:calc(.75em - 4px); left:0 }
+.activity-list li > svg,.activity-list li::before,.activity-list li::after { pointer-events:none }
 .activity-list li::before { position:absolute; left:10px; top:calc(.75em + 5px); width:9px; height:9px; font:bold 11px/9px sans-serif; text-align:center; border-radius:50%; background:var(--glass-base); z-index:1 }
 .activity-list li:not(:last-child)::after { content:''; position:absolute; top:calc(.68em + 15px); left:8px; height:calc(100% - 18px); border-left:1px solid var(--border) }
 .progress li[data-status=failed] > svg { color:var(--vscode-errorForeground) }
@@ -224,11 +225,13 @@ details.progress[open] > summary::before { transform:rotate(90deg) }
 .file-link { display:inline; padding:0; color:var(--accent); overflow-wrap:anywhere; text-align:inherit }
 .file-link:hover:not(:disabled) { background:none; text-decoration:underline }
 .progress .file-link { font-family:var(--vscode-editor-font-family); color:inherit }
-.progress li:has(.activity-details) .activity-label { padding-right:24px }
-.progress .activity-details summary { position:absolute; top:1px; right:0; display:grid; place-items:center; width:24px; height:24px; border-radius:5px }
-.activity-details summary::after { content:''; width:5px; height:5px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(-45deg) }
+.progress .activity-details summary { position:relative; display:block; padding:4px 28px 4px var(--step-indent); border-radius:5px }
+@media (hover:hover) and (pointer:fine) {
+  .progress .activity-details summary:hover { background:var(--hover) }
+}
+.activity-details summary::after { content:''; position:absolute; top:calc(.75em + 1px); right:10px; width:5px; height:5px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(-45deg) }
 .activity-details[open] summary::after { transform:rotate(45deg) }
-.progress .activity-details pre { max-height:25vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; margin:4px 0; padding:6px }
+.progress .activity-details pre { max-height:25vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; margin:0 4px 8px var(--step-indent); padding:6px }
 .progress .activity-details .read-output { white-space:pre; background:none; border:0; padding:4px 0 }
 .delete-thread:disabled::before,
 #activity-toggle[aria-expanded=true] ~ #steps li[data-status=running]::before {
@@ -260,23 +263,24 @@ details.progress[open] > summary::before { transform:rotate(90deg) }
   body:not(.vscode-reduce-motion) #messages > .assistant.enter { animation:step-in 200ms var(--ease-out) 50ms backwards }
   body:not(.vscode-reduce-motion) details.progress.interactive > summary::before { transition:transform 180ms var(--ease-out) }
   @supports (interpolate-size:allow-keywords) and selector(details::details-content) {
-    body:not(.vscode-reduce-motion) details.progress::details-content {
+    body:not(.vscode-reduce-motion) details:is(.progress,.activity-details)::details-content {
       interpolate-size:allow-keywords; overflow:clip; height:0; opacity:0;
     }
-    body:not(.vscode-reduce-motion) details.progress.interactive::details-content {
+    body:not(.vscode-reduce-motion) details:is(.progress,.activity-details).interactive::details-content {
       transition:height 200ms var(--ease-out), opacity 180ms var(--ease-out), content-visibility 200ms allow-discrete
     }
-    body:not(.vscode-reduce-motion) details.progress[open]::details-content { height:auto; opacity:1 }
+    body:not(.vscode-reduce-motion) details:is(.progress,.activity-details)[open]::details-content { height:auto; opacity:1 }
   }
   body:not(.vscode-reduce-motion) .reply-tail { animation:reveal 150ms var(--ease-out) }
-  body:not(.vscode-reduce-motion) #activity-toggle svg { transition:transform 180ms var(--ease-out) }
+  body:not(.vscode-reduce-motion) #activity-toggle svg,
+  body:not(.vscode-reduce-motion) .activity-details.interactive summary::after { transition:transform 180ms var(--ease-out) }
   body:not(.vscode-reduce-motion) #activity-toggle[aria-expanded=true] ~ #steps { animation:reveal 150ms var(--ease-out) }
   body:not(.vscode-reduce-motion) .delete-thread:disabled::before,
   body:not(.vscode-reduce-motion,.pending) #activity-toggle[aria-expanded=true] ~ #steps li[data-status=running]::before { animation:spin 1s linear infinite }
   body:not(.vscode-reduce-motion) #steps li,body:not(.vscode-reduce-motion) #steps li > svg { transition:color 180ms var(--ease-out) }
   body:not(.vscode-reduce-motion) #steps li:last-child > svg.enter { animation:step-icon 210ms var(--ease-out) }
-  body:not(.vscode-reduce-motion) #steps li:last-child > .activity-label.enter { animation:step-label 190ms var(--ease-out) }
-  body:not(.vscode-reduce-motion) #activity-toggle[aria-expanded=false] ~ #steps li:last-child > .activity-label.enter { animation-name:step-update }
+  body:not(.vscode-reduce-motion) #steps li:last-child .activity-label.enter { animation:step-label 190ms var(--ease-out) }
+  body:not(.vscode-reduce-motion) #activity-toggle[aria-expanded=false] ~ #steps li:last-child .activity-label.enter { animation-name:step-update }
   body:not(.vscode-reduce-motion) #activity-toggle[aria-expanded=false] ~ #steps li.arriving:last-child {
     animation:step-arrive 250ms var(--ease-in-out)
   }
@@ -331,10 +335,10 @@ body > footer { padding:7px 10px 15px }
 #activity-toggle[aria-expanded=false] ~ #tool-state { display:none }
 body:not(.pending) #activity-toggle[aria-expanded=false]:enabled ~ #phase { position:absolute; width:1px; height:1px; padding:0; clip-path:inset(50%) }
 #steps ol { max-height:min(30vh,250px); overscroll-behavior:contain; margin:0; user-select:text }
-#steps li { padding-left:25px }
+#steps li { --step-indent:25px }
 #phase,#steps .activity-label { font-size:1.035em }
-#activity-toggle[aria-expanded=false] ~ #steps li { padding-bottom:2px }
-#activity-toggle[aria-expanded=false] ~ #steps :is(li:not(:last-child),.activity-details) { display:none }
+#activity-toggle[aria-expanded=false] ~ #steps summary { padding-bottom:2px }
+#activity-toggle[aria-expanded=false] ~ #steps li:not(:last-child) { display:none }
 #activity-toggle[aria-expanded=false] ~ #steps .activity-label { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding-right:0 }
 #activity-toggle[aria-expanded=false] ~ #steps ol { position:relative; overflow:clip }
 #notice { margin:0 4px 8px; color:var(--subtle); overflow-wrap:anywhere; max-height:19vh; overflow:auto; font-size:.93em }

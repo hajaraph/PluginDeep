@@ -3,7 +3,7 @@ const { mkdtemp, mkdir, readFile, rm, writeFile } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { test } = require('node:test')
-const { getToolContext, detectTools, executeTool, resolveInside, readableOutside } = require('../../src/agent/tools.ts')
+const { commandArgs, getToolContext, detectTools, executeTool, resolveInside, readableOutside } = require('../../src/agent/tools.ts')
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'plugindeep-tools-'))
@@ -168,6 +168,28 @@ test('run_command accepte plusieurs shells et signale un shell inconnu', async t
   if (process.platform !== 'win32') {
     assert.match(await executeTool('run_command', { command: 'echo x', shell: 'cmd' }, root), /indisponible/)
   }
+})
+
+test('auto choisit un shell Unix disponible avant une recherche Windows sans modifier la commande', async () => {
+  const command = 'grep -rn "shared/" src --include="*.ts" | grep "import"'
+  const windows = (...shells) => detectTools('win32', { PATH: 'D:\\bin' },
+    file => shells.some(name => file === 'D:\\bin\\' + name + '.exe'))
+  const context = await windows('powershell', 'pwsh', 'bash', 'sh')
+  assert.deepEqual(commandArgs({ command }, context), { command, shell: 'bash' })
+  assert.equal(commandArgs({ command, shell: 'auto' }, await windows('pwsh', 'sh')).shell, 'sh')
+  assert.equal(commandArgs({ command }, await windows('powershell')).shell, 'powershell')
+  for (const shell of ['powershell', 'pwsh', 'sh', 'invalid']) {
+    assert.equal(commandArgs({ command, shell }, context).shell, shell)
+  }
+  for (const line of ['ls -la', 'find . -name "*.ts" | head -10', 'grep -n text README.md']) {
+    assert.equal(commandArgs({ command: line, shell: 'auto' }, context).shell, 'bash')
+  }
+  for (const line of ['Get-ChildItem', 'grep text src | Select-Object Name', 'grep x $env:FILE',
+    'grep x C:\\src\\a.ts', 'grep x file; echo ok', 'grep x file > output.txt', 'node --version']) {
+    assert.equal(commandArgs({ command: line }, context).shell, 'powershell')
+  }
+  const mac = await detectTools('darwin', {}, file => ['/bin/zsh', '/bin/bash'].includes(file))
+  assert.equal(commandArgs({ command }, mac).shell, 'zsh')
 })
 
 test('run_command expose uniquement les shells installés et la syntaxe de l’hôte', async () => {

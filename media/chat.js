@@ -671,16 +671,34 @@ function showRead(pre, path, output) {
   pre.textContent = output.startsWith(path + '\n') ? output : path + '\n\n' + output
 }
 
+function thinkDetails({ status, effort, tokens, elapsed, detail }) {
+  return [
+    t('État') + ' · ' + t(stepStatus[status] || 'En cours'),
+    effort && t('Niveau de réflexion') + ' · ' + effortLabel(effort),
+    tokens > 0 && t('Jetons') + ' · ' + tokens,
+    Number.isFinite(elapsed) && t('Durée') + ' · ' + (elapsed < 1000 ? elapsed + ' ms' : duration(elapsed)),
+    detail && '\n' + t('Résumé du modèle') + '\n' + detail
+  ].filter(Boolean).join('\n')
+}
+
+function revealStep(row) {
+  const list = row.parentElement
+  const bounds = list.getBoundingClientRect()
+  const item = row.getBoundingClientRect()
+  const overflow = Math.min(item.bottom - bounds.bottom, item.top - bounds.top)
+  if (overflow > 0) list.scrollTop += overflow
+}
+
 function renderStep(row, animate, previousStep) {
   const { status, label, detail, command, toolInput, cwd, exitCode, readPath: path, readOutput, output } = row.step
-  const expanded = row.querySelector('.activity-details')?.open
+  const thinking = row.step.type === 'reasoning'
   const isTool = row.classList.contains('tool-step')
   const caption = document.createElement('span')
   caption.className = 'activity-label'
-  if (row.step.type === 'reasoning') {
+  if (thinking) {
     const { effort, tokens, elapsed } = row.step
     caption.textContent = [
-      'Think', effortLabel(effort), tokens ? tokens + ' tokens' : '', elapsed >= 1000 && duration(elapsed), detail
+      'Think', effortLabel(effort), tokens ? tokens + ' ' + t('jetons') : '', elapsed >= 1000 && duration(elapsed)
     ].filter(Boolean).join(' · ')
   } else if (path) {
     const file = document.createElement('button')
@@ -722,37 +740,48 @@ function renderStep(row, animate, previousStep) {
     row.prepend(symbol)
     row.dataset.icon = icon
   }
-  const previous = row.querySelector('.activity-label')
+  let details = row.querySelector('.activity-details')
+  if (!details) {
+    details = document.createElement('details')
+    details.className = 'activity-details'
+    const summary = document.createElement('summary')
+    summary.onclick = event => {
+      if (event.target.closest('button')) return
+      details.classList.toggle('interactive', event.detail > 0)
+      if (steps.contains(row) && toggle.getAttribute('aria-expanded') === 'false') toggle.click()
+    }
+    details.append(summary, document.createElement('pre'))
+    // La hauteur évolue pendant le dépliage et le chargement différé des lectures.
+    let observer
+    details.ontoggle = () => {
+      observer?.disconnect()
+      if (!details.open || !details.isConnected) return
+      observer ??= new ResizeObserver(() => revealStep(row))
+      observer.observe(row)
+      if (row.step.deferredRead && !details.dataset.requested) {
+        details.dataset.requested = 'true'
+        post('loadRead', row.step.id)
+      }
+    }
+    row.append(details)
+  }
+  const summary = details.firstElementChild
+  const pre = details.lastElementChild
+  const previous = summary.firstElementChild
   if (previous?.classList.contains('enter')) caption.classList.add('enter')
   if (!previous?.isEqualNode(caption)) {
     const commandReady = command && !previousStep?.command
     caption.classList.toggle('enter', animate && (!previous || commandReady || !caption.textContent.startsWith(previous.textContent)))
     if (previous) previous.replaceWith(caption)
-    else row.append(caption)
+    else summary.append(caption)
   }
-  row.querySelector('.activity-details')?.remove()
-  const extra = [toolInput && t('Arguments') + ':\n' + toolInput,
+  summary.setAttribute('aria-label', t('Détails') + ' · ' + caption.textContent)
+  const extra = thinking ? thinkDetails(row.step) : [toolInput && t('Arguments') + ':\n' + toolInput,
     cwd && t('Répertoire') + ': ' + cwd,
     Number.isInteger(exitCode) && t('Code de sortie') + ': ' + exitCode,
     output && t('Sortie') + ':\n' + output].filter(Boolean).join('\n\n')
-  if (extra) {
-    const details = document.createElement('details')
-    details.className = 'activity-details'
-    details.open = Boolean(expanded)
-    const summary = document.createElement('summary')
-    summary.title = t('Détails')
-    summary.setAttribute('aria-label', t('Détails') + ' · ' + caption.textContent)
-    const pre = document.createElement('pre')
-    if (readOutput != null) showRead(pre, path, readOutput)
-    else pre.textContent = extra
-    if (row.step.deferredRead) details.ontoggle = () => {
-      if (!details.open || !details.isConnected) return
-      details.ontoggle = null
-      post('loadRead', row.step.id)
-    }
-    details.append(summary, pre)
-    row.append(details)
-  }
+  if (readOutput != null) showRead(pre, path, readOutput)
+  else if (!pre.classList.contains('read-output')) pre.textContent = extra || t(stepStatus[status] || 'En attente')
   row.dataset.status = status
   row.title = t(stepStatus[status]) || ''
   row.setAttribute('aria-label', caption.textContent + ' · ' + row.title)
@@ -942,6 +971,7 @@ toggle.onclick = event => {
   const follow = main.scrollHeight - main.clientHeight - main.scrollTop < 56
   const from = activity.offsetHeight
   toggle.setAttribute('aria-expanded', String(toggle.getAttribute('aria-expanded') !== 'true'))
+  if (toggle.getAttribute('aria-expanded') === 'false') steps.querySelector('li:last-child details')?.removeAttribute('open')
   followSteps()
   if (event.detail && motionEnabled()) animateActivity(from)
   else resizeActivity?.cancel()

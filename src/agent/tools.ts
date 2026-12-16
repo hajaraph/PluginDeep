@@ -113,7 +113,7 @@ function commandDefinition(host: string, shell: ShellName, available: ShellName[
           shell: {
             type: 'string',
             enum: ['auto', ...available],
-            description: `Omit or use auto for ${shell}. Only override for syntax specific to another listed shell.`
+            description: 'Omit or use auto for automatic shell selection. Only override for syntax specific to another listed shell.'
           },
           timeout: { type: 'integer', minimum: 1, maximum: 600, description: 'Timeout in seconds (default 120, max 600)' }
         },
@@ -418,9 +418,12 @@ async function detectTools(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, ex
   if (shell) {
     defs.push(commandDefinition(host, shell, available))
     guidance = `run_command executes on ${host}. ` +
-      `Use shell="auto" (${shell}). Available shells: ${available.join(', ')}. ` +
+      `Use shell="auto" (default: ${shell}). Available shells: ${available.join(', ')}. ` +
       `Use the selected shell's syntax directly, without wrapping it in another shell. ` +
       commandSyntax(shell, platform)
+    if (win) guidance += files.has('bash') || files.has('sh')
+      ? ' Leave shell on auto for Unix searches such as grep. Do not mix Unix and PowerShell pipeline commands.'
+      : ' Use the search tool instead of Unix grep.'
   } else {
     guidance = `No supported shell detected on ${host}. Command execution is unavailable.`
   }
@@ -444,6 +447,28 @@ function getToolContext() {
   return toolsPromise ??= detectTools(process.platform, process.env)
 }
 
+// Résoudre avant l'approbation. Ne jamais rejouer une commande qui a échoué.
+export function commandArgs(args: ToolArgs, context: ToolContext): ToolArgs {
+  const value = args.shell
+  if (value != null && (typeof value !== 'string' || !/^(auto)?$/i.test(value.trim()))) return args
+  const command = args.command ?? args.cmd
+  const { shell, files } = context
+  if (!shell || typeof command !== 'string') return args
+  const unix = files.has('bash') ? 'bash' : files.has('sh') ? 'sh' : undefined
+  if (unix && (shell === 'powershell' || shell === 'pwsh' || shell === 'cmd')) {
+    // Se limiter aux commandes et pipelines Unix simples, sans syntaxe Windows.
+    const stages = command.split('|').map(part => part.trim())
+    const unixFilter = /^(?:grep|egrep|fgrep|awk|sed|head|tail|cut|wc|uniq|tr)(?:\s|$)/
+    const unixList = /^(?:ls\s+-[a-zA-Z]+|find\s+\S+\s+-(?:name|iname|type|path|maxdepth))(?:\s|$)/
+    if (!/[;&<>$\r\n]|[a-z]:[\\/]|\\[\\\w]/i.test(command)
+      && (unixFilter.test(stages[0]) || unixList.test(stages[0]))
+      && stages.slice(1).every(part => unixFilter.test(part) || /^sort(?:\s|$)/.test(part))) {
+      return { ...args, shell: unix }
+    }
+  }
+  return { ...args, shell }
+}
+
 function normalizeShell(value: unknown, { shell, files }: ToolContext): ShellName {
   if (!shell) throw new Error('Aucun shell disponible.')
   const key = typeof value === 'string' ? value.trim().toLowerCase() : ''
@@ -459,7 +484,7 @@ async function runCommandTool(args: ToolArgs, root: string, signal?: AbortSignal
   if (typeof command !== 'string' || !command.trim()) return 'Erreur (run_command) : commande manquante.'
   const context = await getToolContext()
   if (!context.shell) return 'Erreur (run_command) : aucun shell disponible.'
-  const shell = normalizeShell(args.shell, context)
+  const shell = normalizeShell(commandArgs(args, context).shell, context)
   if (signal?.aborted) return '[code ABORTED] (annulé)'
   const timeout = Math.min(600, Math.max(1, Math.floor(Number(args.timeout)) || 120)) * 1000
   const options = { cwd: root, timeout, signal, windowsHide: true, windowsVerbatimArguments: shell === 'cmd', maxBuffer: 1024 * 1024, encoding: 'utf8' as const }

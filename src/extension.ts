@@ -6,7 +6,7 @@ import { appendFile, mkdir, readdir, readFile, stat, unlink, writeFile } from 'n
 import type { ApiMessage, ImageAttachment, UpstreamModel } from './types.ts'
 import { markdownFileLink, renderMarkdown } from './shared/markdown.ts'
 import { projectFiles, fileReference, folderReference, resolveFolderMention, resolveMention, type FileReference } from './shared/composer.ts'
-import { getToolContext, TOOL_KIND, executeTool, resolveInside } from './agent/tools.ts'
+import { commandArgs, getToolContext, TOOL_KIND, executeTool, resolveInside } from './agent/tools.ts'
 import { inspectionDefinitions, isProjectOverview, replyText, ToolProgress } from './agent/tool-turn.ts'
 import { contextTokens, tokenUsage, SUMMARY_PREFIX, piSessionsDir, parsePiSession, sessionHeader, newSessionId, piEntry, piUserEntry, piAssistantEntry, piToolResultEntry, titleFromContent, type PiEntry } from './agent/pi-history.ts'
 import { profileForModel, loadAgentsContext, loadSkills, skillCatalog, expandSkillMentions, skillTool, loadSkillBlock, type Profile, type SkillEntry } from './agent/agent-context.ts'
@@ -744,7 +744,7 @@ export function activate(context: vscode.ExtensionContext): void {
     if (typeof args === 'string') {
       try { parsed = JSON.parse(args) as ToolArguments } catch { parsed = {} }
     }
-    if (name === 'run_command' && parsed.command) return '$ ' + parsed.command
+    if (name === 'run_command' && parsed.command) return (parsed.shell ? '[' + parsed.shell + '] ' : '$ ') + parsed.command
     if (parsed.path) return `${name} ${parsed.path}`
     return name
   }
@@ -1045,7 +1045,9 @@ export function activate(context: vscode.ExtensionContext): void {
         }
         for (let i = 0; i < calls.length; i++) {
           const call = calls[i]
-          const args = JSON.parse(call.arguments || '{}') as ToolArguments
+          const parsed = JSON.parse(call.arguments || '{}') as ToolArguments
+          const args: ToolArguments = call.name === 'run_command' && 'files' in localTools && parsed
+            ? commandArgs(parsed, localTools) : parsed
           const ordinal = stepOrdinal++
           const step: ToolActivity = {
             id: turnId + ':' + ordinal, runId: turnId, ordinal,
