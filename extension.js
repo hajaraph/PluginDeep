@@ -242,6 +242,7 @@ function activate(context) {
       needsAccount: false, unavailable: false,
       models: (session?.models || []).map(entry => ({
         label: entry.name || entry.id, description: t('DeepAI direct'),
+        cost: theosCost(entry),
         instanceId: 'deepai-direct', model: entry.id
       })),
       selected: model ? { instanceId: 'deepai-direct', model: model.id } : undefined,
@@ -257,6 +258,23 @@ function activate(context) {
       followUpBehavior: desktopSettingsCache?.client.followUpBehavior || 'queue',
       pending: false, submitting: undefined, failure: undefined
     }
+  }
+
+  // Affichage lisible du coût Theos d'un modèle (theosPerRequest / theosPerSecond).
+  function theosCost(model) {
+    const perRequest = Number.parseFloat(model?.theosPerRequest)
+    const parts = []
+    if (Number.isFinite(perRequest)) {
+      parts.push(perRequest === 0 ? t('Gratuit') : `${perRequest} Theos/requête`)
+    }
+    const perSecond = model?.theosPerSecond
+    if (perSecond && typeof perSecond === 'object') {
+      for (const [unit, value] of Object.entries(perSecond)) {
+        const number = Number.parseFloat(value)
+        if (Number.isFinite(number)) parts.push(`${unit} : ${number} Theos/s`)
+      }
+    }
+    return parts.join(' · ') || undefined
   }
 
   async function deepaiModels() {
@@ -277,11 +295,11 @@ function activate(context) {
     directOutput.appendLine(`DeepAI direct — ${models.length} modèle(s) (lane ${clientInstance.lane})`)
     for (const model of models) {
       const efforts = effortsForModel(model).map(effort => effort.label).join(', ') || '—'
-      directOutput.appendLine(`• ${model.name || model.id} (${model.id}) — contexte ${model.contextWindow || '?'}${isFreeModel(model) ? ' — gratuit' : model.premier ? ' — premier' : ''} — Think : ${efforts}`)
+      directOutput.appendLine(`• ${model.name || model.id} (${model.id}) — contexte ${model.contextWindow || '?'}${isFreeModel(model) ? ' — gratuit' : model.premier ? ' — premier' : ''}${theosCost(model) ? ' — ' + theosCost(model) : ''} — Think : ${efforts}`)
     }
     const picked = await window.showQuickPick(models.map(model => ({
       label: model.name || model.id, description: model.id,
-      detail: `${model.contextWindow || '?'} tokens · Think : ${effortsForModel(model).map(effort => effort.label).join(', ') || '—'}`,
+      detail: `${model.contextWindow || '?'} tokens · Think : ${effortsForModel(model).map(effort => effort.label).join(', ') || '—'}${theosCost(model) ? ' · ' + theosCost(model) : ''}`,
       model
     })), { title: t('Modèles DeepAI directs'), placeHolder: t('Choisissez un modèle') })
     if (picked) {

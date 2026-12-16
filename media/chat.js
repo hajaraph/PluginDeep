@@ -1064,8 +1064,9 @@ function insert(text, range, suggest = false, mention) {
 
 function modelMenu() {
   const providers = new Set(state.models.map(m => m.description))
-  renderMenu(t('Choisir un modèle'), state.models.map(({ label, description, instanceId, model }) => ({
+  renderMenu(t('Choisir un modèle'), state.models.map(({ label, description, cost, instanceId, model }) => ({
     label, note: providers.size > 1 ? description : undefined,
+    detail: cost,
     checked: state.selected?.instanceId === instanceId && state.selected.model === model,
     run: () => post('model', { instanceId, model })
   })), t('Aucun modèle connecté'))
