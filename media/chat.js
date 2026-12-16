@@ -598,6 +598,9 @@ const stepIcons = {
   dynamic_tool: 'M21 6a6 6 0 0 1-7 8l-7 7a3 3 0 0 1-4-4l7-7a6 6 0 0 1 8-7l-4 4 3 3z',
   command_execution: 'M4 5l7 7-7 7m9 0h7',
   file_change: 'M4 16 17 3l4 4L8 20l-5 1zM14 6l4 4',
+  edit: 'M4 20h4l10-10-4-4L4 16zM13 5l4 4',
+  write: 'M6 3h9l4 4v14H6zM9 3v5h5M9 13h6m-6 4h6',
+  list: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',
   file_search: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6',
   web_search: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2q-8 10 0 20 8-10 0-20',
   reasoning: 'M9 17c0-4-4-4-4-9a7 7 0 0 1 14 0c0 5-4 5-4 9zM10 21h4',
@@ -657,7 +660,7 @@ function renderStep(row, animate, previousStep) {
     shimmer.append(...caption.childNodes)
     caption.append(shimmer)
   }
-  let icon = row.step.type
+  let icon = row.step.toolIcon || row.step.type
   if (icon === 'dynamic_tool') {
     if (/^(read|read_file)$/i.test(detail)) icon = 'read'
     else if (/search|grep|glob|find/i.test(detail)) icon = 'file_search'
@@ -741,7 +744,7 @@ function activityRow(step, animate) {
     run.list.insertBefore(row, next || null)
     run.steps.set(id, row)
   }
-  if (row.step && ['type', 'status', 'label', 'detail', 'command', 'toolInput', 'cwd', 'exitCode', 'readOutput', 'output', 'deferredRead', 'runId'].every(key => row.step[key] === step[key])) return
+  if (row.step && ['type', 'toolIcon', 'status', 'label', 'detail', 'command', 'toolInput', 'cwd', 'exitCode', 'readOutput', 'output', 'deferredRead', 'runId'].every(key => row.step[key] === step[key])) return
   const previous = row.step
   const live = animate && state.running && runId === state.runId && row === run.list.lastElementChild
   const slide = live && !previous && row.previousElementSibling && toggle.getAttribute('aria-expanded') === 'false'

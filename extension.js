@@ -648,13 +648,13 @@ function activate(context) {
       try { return resolveInside(root, value).rel } catch { return value }
     }
     switch (name) {
-      case 'read_file': return { ...base, type: 'read', label: 'Lecture', readPath: relPath(args.path) }
-      case 'search': return { ...base, type: 'file_search', label: 'Recherche', detail: args.query }
-      case 'list_files': return { ...base, type: 'file_search', label: 'Liste des fichiers', detail: args.pattern || args.path }
-      case 'write_file': return { ...base, type: 'file_change', label: 'Écriture', detail: relPath(args.path) }
-      case 'edit_file': return { ...base, type: 'file_change', label: 'Modification', detail: relPath(args.path) }
-      case 'run_command': return { ...base, type: 'command_execution', label: 'Commande', command: args.command, cwd: root }
-      default: return base
+      case 'read_file': return { ...base, type: 'read', toolIcon: 'read', readPath: relPath(args.path) }
+      case 'search': return { ...base, type: 'file_search', toolIcon: 'file_search', detail: args.query }
+      case 'list_files': return { ...base, type: 'file_search', toolIcon: 'list', detail: args.pattern || args.path }
+      case 'write_file': return { ...base, type: 'file_change', toolIcon: 'write', detail: relPath(args.path) }
+      case 'edit_file': return { ...base, type: 'file_change', toolIcon: 'edit', detail: relPath(args.path) }
+      case 'run_command': return { ...base, type: 'command_execution', toolIcon: 'command_execution', command: args.command, cwd: root }
+      default: return { ...base, toolIcon: 'dynamic_tool' }
     }
   }
 
