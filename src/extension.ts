@@ -106,6 +106,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const { window, workspace, commands, env, Uri } = vscode
   const media = Uri.joinPath(context.extensionUri, 'media')
   const locale = /^fr(?:-|$)/i.test(env.language) ? 'fr' : 'en-US'
+  const costFormat = new Intl.NumberFormat(locale, { maximumSignificantDigits: 17 })
   const translations: Record<string, string> = locale === 'fr' ? {} : english
   const t = (text: string): string => translations[text] ?? text
   let view: vscode.WebviewView | undefined
@@ -398,13 +399,13 @@ export function activate(context: vscode.ExtensionContext): void {
     const perRequest = Number.parseFloat(model?.theosPerRequest || '')
     const parts = []
     if (Number.isFinite(perRequest)) {
-      parts.push(perRequest === 0 ? t('Gratuit') : `${perRequest} ${t('Theos par requête')}`)
+      parts.push(perRequest === 0 ? t('Gratuit') : `${costFormat.format(perRequest)} Theos/req`)
     }
     const perSecond = model?.theosPerSecond
     if (perSecond && typeof perSecond === 'object') {
       for (const [unit, value] of Object.entries(perSecond)) {
         const number = Number.parseFloat(value)
-        if (Number.isFinite(number)) parts.push(`${unit} : ${number} ${t('Theos par seconde')}`)
+        if (Number.isFinite(number)) parts.push(`${unit}${locale === 'fr' ? ' : ' : ': '}${costFormat.format(number)} Theos/s`)
       }
     }
     return parts.join(' · ') || undefined

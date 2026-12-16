@@ -103,6 +103,15 @@
         <div id="queued-messages" aria-live="polite"></div>
       </section>
       <div id="picker" hidden>
+        <div class="model-filter">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+          <input id="model-search" type="search" role="combobox" aria-controls="choices" aria-autocomplete="list" aria-expanded="true"
+                 aria-label="Rechercher un modèle" placeholder="Rechercher un modèle" autocomplete="off" spellcheck="false">
+          <span id="model-count" role="status"></span>
+          <button id="clear-model-search" type="button" tabindex="-1" title="Effacer la recherche" aria-label="Effacer la recherche" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+          </button>
+        </div>
         <div id="caption" aria-live="polite"></div>
         <div id="choices" role="listbox" aria-labelledby="caption"></div>
       </div>

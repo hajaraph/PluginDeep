@@ -28,7 +28,7 @@ function localize({ locale, translations: copy }) {
   document.documentElement.lang = locale
   translations = copy
   for (const el of document.querySelectorAll('body *')) {
-    for (const name of ['title', 'aria-placeholder', 'aria-label']) {
+    for (const name of ['title', 'placeholder', 'aria-placeholder', 'aria-label']) {
       if (el.hasAttribute(name)) el.setAttribute(name, t(el.getAttribute(name)))
     }
     if (!el.matches('#welcome button, h1, #earlier, #edit-queued span, #tool-state span')) continue
@@ -1001,13 +1001,18 @@ function toggleHistory(threads, fromClock) {
   focus.focus()
 }
 const choices = $('#choices')
+const modelSearch = $('#model-search')
+const clearModelSearch = $('#clear-model-search')
 let menu, lastPrompt, request = 0, searchTimer
 
 function closeMenu() {
   clearTimeout(searchTimer)
   menu?.button?.setAttribute('aria-expanded', 'false')
   input.removeAttribute('aria-activedescendant')
-  $('#model-search')?.remove()
+  if (menu?.button === $('#model')) {
+    modelSearch.value = ''
+    modelSearch.removeAttribute('aria-activedescendant')
+  }
   picker.hidden = true
   menu = undefined
   request++
@@ -1017,7 +1022,7 @@ function highlight(index) {
   const items = choices.children
   if (!items.length) {
     menu.index = -1
-    $('#model-search')?.removeAttribute('aria-activedescendant')
+    modelSearch.removeAttribute('aria-activedescendant')
     if (!menu.button) input.removeAttribute('aria-activedescendant')
     return
   }
@@ -1025,44 +1030,12 @@ function highlight(index) {
   menu.index = (index + items.length) % items.length
   const item = items[menu.index]
   item.classList.add('active')
-  const search = $('#model-search')
-  if (search) search.setAttribute('aria-activedescendant', item.id)
+  if (menu.button === $('#model')) modelSearch.setAttribute('aria-activedescendant', item.id)
   else if (!menu.button) input.setAttribute('aria-activedescendant', item.id)
   item.scrollIntoView({ block: 'nearest' })
 }
 
-function normalizeSearchText(value) {
-  return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase()
-}
-
 function renderMenu(title, items, empty = t('Aucun résultat')) {
-  menu.title = title
-  menu.items = items
-  menu.empty = empty
-  const searchable = menu.button === $('#model') && items.some(item => item.searchText)
-  let search = $('#model-search')
-  if (searchable && !search) {
-    search = document.createElement('input')
-    search.id = 'model-search'
-    search.type = 'search'
-    search.setAttribute('role', 'combobox')
-    search.setAttribute('aria-controls', 'choices')
-    search.setAttribute('aria-autocomplete', 'list')
-    search.setAttribute('aria-expanded', 'true')
-    search.setAttribute('aria-label', t('Rechercher un modèle'))
-    search.placeholder = t('Rechercher un modèle')
-    search.autocomplete = 'off'
-    search.spellcheck = false
-    search.addEventListener('input', () => {
-      if (menu?.button !== $('#model')) return
-      menu.index = -1
-      renderMenu(menu.title, menu.items, menu.empty)
-    })
-    picker.insertBefore(search, choices)
-  } else if (!searchable && search) {
-    search.remove()
-    search = undefined
-  }
   picker.hidden = false
   picker.classList.remove('thinking')
   picker.removeAttribute('role')
@@ -1071,17 +1044,13 @@ function renderMenu(title, items, empty = t('Aucun résultat')) {
   picker.classList.toggle('models', menu.button === $('#model'))
   picker.classList.toggle('permissions', menu.button === $('#mode'))
   picker.classList.toggle('right', menu.button === $('#model') || menu.button === $('#thinking'))
-  $('#caption').hidden = false
+  $('#caption').hidden = menu.button === $('#model') && items.length > 0
   choices.setAttribute('role', 'listbox')
   choices.setAttribute('aria-labelledby', 'caption')
   choices.removeAttribute('aria-label')
-  const query = searchable && search ? normalizeSearchText(search.value.trim()) : ''
-  const visibleItems = query
-    ? items.filter(item => normalizeSearchText([item.label, item.note, item.detail, item.searchText].filter(Boolean).join(' ')).includes(query))
-    : items
-  $('#caption').textContent = visibleItems.length ? title : query ? t('Aucun modèle trouvé') : empty
+  $('#caption').textContent = items.length ? title : empty
   choices.replaceChildren()
-  visibleItems.forEach(({ label, detail, note, checked, run, mode }, i) => {
+  items.forEach(({ label, detail, cost, note, checked, run, mode }, i) => {
     const button = document.createElement('button')
     button.id = 'choice-' + i
     if (mode) button.dataset.mode = mode
@@ -1092,6 +1061,12 @@ function renderMenu(title, items, empty = t('Aucun résultat')) {
     const name = document.createElement('strong')
     name.textContent = label
     text.append(name)
+    if (cost) {
+      const price = document.createElement('span')
+      price.className = 'model-cost'
+      price.textContent = cost
+      text.append(price)
+    }
     if (detail) {
       const sub = document.createElement('span')
       sub.className = 'detail'
@@ -1104,7 +1079,7 @@ function renderMenu(title, items, empty = t('Aucun résultat')) {
       info.textContent = note
       button.append(info)
     }
-    button.title = [label, detail, note].filter(Boolean).join(' · ')
+    button.title = [label, detail, cost, note].filter(Boolean).join(' · ')
     button.onpointermove = () => { if (menu.index !== i) highlight(i) }
     button.onmousedown = e => e.preventDefault()
     button.onclick = () => {
@@ -1116,7 +1091,7 @@ function renderMenu(title, items, empty = t('Aucun résultat')) {
     choices.append(button)
   })
   choices.scrollTop = 0
-  highlight(Math.max(0, visibleItems.findIndex(item => item.checked)))
+  highlight(Math.max(0, items.findIndex(item => item.checked)))
 }
 
 function insert(text, range, suggest = false, mention) {
@@ -1141,17 +1116,39 @@ function insert(text, range, suggest = false, mention) {
   update()
 }
 
+function modelSearchKey(text) {
+  return text.normalize('NFD').toLowerCase().replace(/[\p{M}\s._/-]+/gu, '')
+}
+
 function modelMenu() {
   const providers = new Set(state.models.map(m => m.description))
-  const items = state.models.map(({ label, description, cost, capabilities, instanceId, model }) => ({
+  menu.models = state.models.map(({ label, description, cost, capabilities, instanceId, model }) => ({
     label, note: providers.size > 1 ? description : undefined,
-    detail: [capabilities, cost].filter(Boolean).join(' · '),
-    searchText: [model, description].filter(Boolean).join(' '),
+    detail: capabilities, cost,
+    searchKey: [label, model, description, capabilities, cost].filter(Boolean).map(modelSearchKey).join(' '),
     checked: state.selected?.instanceId === instanceId && state.selected.model === model,
     run: () => post('model', { instanceId, model })
   }))
-  if (state.direct) items.push({ label: t('Actualiser les modèles'), run: () => post('refreshModels') })
-  renderMenu(t('Choisir un modèle'), items, t('Aucun modèle connecté'))
+  filterModels()
+}
+
+function filterModels() {
+  const terms = modelSearch.value.split(/\s+/).map(modelSearchKey).filter(Boolean)
+  const items = menu.models.filter(item => terms.every(term => item.searchKey.includes(term)))
+  const count = $('#model-count')
+  count.textContent = terms.length ? items.length + ' / ' + menu.models.length : String(items.length)
+  count.setAttribute('aria-label', t('Modèles affichés : {n} sur {total}').replace('{n}', items.length).replace('{total}', menu.models.length))
+  clearModelSearch.hidden = !modelSearch.value
+  if (!terms.length && state.direct) items.push({ label: t('Actualiser les modèles'), run: () => post('refreshModels') })
+  renderMenu(t('Choisir un modèle'), items, t(terms.length ? 'Aucun modèle trouvé' : 'Aucun modèle connecté'))
+}
+
+modelSearch.oninput = filterModels
+clearModelSearch.onmousedown = event => event.preventDefault()
+clearModelSearch.onclick = () => {
+  modelSearch.value = ''
+  filterModels()
+  modelSearch.focus()
 }
 
 function thinkingMenu() {
@@ -1304,7 +1301,7 @@ for (const [id, render] of [['model', modelMenu], ['thinking', thinkingMenu], ['
     button.setAttribute('aria-expanded', 'true')
     render()
     const target = id === 'thinking' ? $('.thinking-track [aria-pressed=true]') :
-      id === 'model' ? $('#model-search') : choices.children[menu.index]
+      id === 'model' ? modelSearch : choices.children[menu.index]
     target?.focus()
   }
 }
@@ -1334,25 +1331,10 @@ document.addEventListener('keydown', event => {
     }
     return
   }
-  if (event.target === $('#model-search')) {
-    if (key === 'Escape') {
-      const button = menu.button
-      closeMenu()
-      button?.focus()
-      event.preventDefault()
-      return
-    }
-    if (key === 'ArrowDown' || key === 'ArrowUp') {
-      event.preventDefault()
-      highlight((menu.index || 0) + (key === 'ArrowDown' ? 1 : -1))
-      return
-    }
-    if (key === 'Enter') {
-      event.preventDefault()
-      choices.children[menu.index]?.click()
-      return
-    }
-    if (key !== 'Tab') return
+  const searching = event.target === modelSearch
+  if (searching && key === 'Escape' && modelSearch.value) {
+    event.preventDefault()
+    return clearModelSearch.click()
   }
   if (key === 'Escape' || (key === 'Tab' && (menu.button || event.shiftKey))) {
     const button = menu.button
@@ -1362,13 +1344,13 @@ document.addEventListener('keydown', event => {
   } else if (key === 'ArrowDown' || key === 'ArrowUp') {
     event.preventDefault()
     highlight((menu.index || 0) + (key === 'ArrowDown' ? 1 : -1))
-    if (menu.button) choices.children[menu.index]?.focus()
+    if (menu.button && !searching) choices.children[menu.index]?.focus()
   } else if ((key === 'Enter' && !event.shiftKey) || key === 'Tab') {
     event.preventDefault()
     const item = choices.children[menu.index]
     if (item) item.click()
-    else closeMenu()
-  } else if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) closeMenu()
+    else if (!searching) closeMenu()
+  } else if (!searching && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) closeMenu()
 }, true)
 
 function clearImage() {
