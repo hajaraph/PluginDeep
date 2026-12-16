@@ -3,7 +3,7 @@ const { mkdtemp, mkdir, readFile, rm, writeFile } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { test } = require('node:test')
-const { executeTool, resolveInside, readableOutside } = require('./tools')
+const { TOOL_DEFS, TOOL_GUIDANCE, executeTool, resolveInside, readableOutside } = require('./tools')
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'plugindeep-tools-'))
@@ -83,4 +83,70 @@ test('run_command exécute et rapporte le code de sortie', async t => {
   const out = await executeTool('run_command', { command: 'node --version' }, root)
   assert.match(out, /\[code 0\]/)
   assert.match(out, /v\d+\.\d+/)
+})
+
+test('les descriptions orientent vers le bon outil pour chaque tâche', () => {
+  const byName = Object.fromEntries(TOOL_DEFS.map(def => [def.function.name, def.function.description]))
+  assert.match(byName.read_file, /NEVER read files with run_command/)
+  assert.match(byName.edit_file, /default tool for any change to an existing file/)
+  assert.match(byName.write_file, /edit_file instead for targeted changes/)
+  assert.match(byName.list_files, /Do NOT use it to read file contents/)
+  assert.match(byName.search, /use list_files to find files by name/i)
+  assert.match(byName.run_command, /NEVER use it to read, list, search, create, or edit files/)
+  assert.match(TOOL_GUIDANCE, /Known file to inspect -> read_file/)
+  assert.match(TOOL_GUIDANCE, /Unknown text, symbol, or code location -> search/)
+  assert.match(TOOL_GUIDANCE, /Targeted change to an existing file -> read_file first, then edit_file/)
+})
+
+test('les alias de paramètres courants sont normalisés', async t => {
+  const root = await fixture(t)
+  await writeFile(join(root, 'a.txt'), 'un\ndeux\ntrois\n')
+  assert.match(await executeTool('read_file', { file_path: 'a.txt', start_line: 2, max_lines: 1 }, root), /2\| deux/)
+  assert.match(
+    await executeTool('edit_file', { filePath: 'a.txt', old_string: 'deux', new_string: 'DEUX' }, root),
+    /Modifié a\.txt/)
+  assert.equal(await readFile(join(root, 'a.txt'), 'utf8'), 'un\nDEUX\ntrois\n')
+})
+
+test('read_file sur un dossier renvoie vers list_files', async t => {
+  const root = await fixture(t)
+  await mkdir(join(root, 'src'), { recursive: true })
+  assert.match(await executeTool('read_file', { path: 'src' }, root), /est un dossier.*list_files/)
+  assert.match(await executeTool('read_file', { path: 'absent.js' }, root), /introuvable.*list_files/)
+})
+
+test('edit_file gère les fins de ligne CRLF et search accepte un fichier', async t => {
+  const root = await fixture(t)
+  await writeFile(join(root, 'crlf.txt'), 'un\r\ndeux\r\ntrois\r\n')
+  assert.match(
+    await executeTool('edit_file', { path: 'crlf.txt', old_text: 'un\ndeux', new_text: 'un\nDEUX' }, root),
+    /Modifié crlf\.txt/)
+  assert.equal(await readFile(join(root, 'crlf.txt'), 'utf8'), 'un\r\nDEUX\r\ntrois\r\n')
+  await mkdir(join(root, 'src'), { recursive: true })
+  await writeFile(join(root, 'src/a.js'), 'cible ici\n')
+  await writeFile(join(root, 'src/b.js'), 'cible ailleurs\n')
+  const found = await executeTool('search', { query: 'cible', path: 'src/a.js' }, root)
+  assert.match(found, /src\/a\.js:1: cible ici/)
+  assert.doesNotMatch(found, /src\/b\.js/)
+})
+
+test('un outil inconnu liste les outils disponibles', async t => {
+  const root = await fixture(t)
+  const out = await executeTool('read', { path: 'a.txt' }, root)
+  assert.match(out, /Outil inconnu : read\. Outils disponibles : read_file/)
+})
+
+test('run_command accepte plusieurs shells et signale un shell inconnu', async t => {
+  const root = await fixture(t)
+  if (process.platform === 'win32') {
+    assert.match(await executeTool('run_command', { command: 'Write-Output "ps-ok"', shell: 'powershell' }, root), /ps-ok/)
+    assert.match(await executeTool('run_command', { command: 'echo cmd-ok', shell: 'cmd' }, root), /cmd-ok/)
+    assert.match(await executeTool('run_command', { command: 'echo alias-ok', shell: 'cmd.exe' }, root), /alias-ok/)
+  } else {
+    assert.match(await executeTool('run_command', { command: 'echo sh-ok', shell: 'sh' }, root), /sh-ok/)
+  }
+  assert.match(await executeTool('run_command', { command: 'node --version', shell: 'auto' }, root), /\[code 0\]/)
+  assert.match(await executeTool('run_command', { command: 'echo x', shell: 'nope' }, root), /shell inconnu.*auto, powershell, pwsh, cmd, bash, sh, zsh, fish/)
+  const runDef = TOOL_DEFS.find(def => def.function.name === 'run_command').function
+  assert.deepEqual(runDef.parameters.properties.shell.enum, ['auto', 'powershell', 'pwsh', 'cmd', 'bash', 'sh', 'zsh', 'fish'])
 })

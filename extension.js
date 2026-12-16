@@ -4,7 +4,7 @@ const { randomBytes } = require('node:crypto')
 const { readFileSync } = require('node:fs')
 const { markdownFileLink, renderMarkdown } = require('./markdown')
 const { projectFiles, fileReference, folderReference, resolveFolderMention, resolveMention } = require('./composer')
-const { TOOL_DEFS, TOOL_KIND, executeTool, resolveInside } = require('./tools')
+const { TOOL_DEFS, TOOL_KIND, TOOL_GUIDANCE, executeTool, resolveInside } = require('./tools')
 const { appendFile, mkdir, readdir, readFile, stat, unlink, writeFile } = require('node:fs/promises')
 const { homedir } = require('node:os')
 const { SUMMARY_PREFIX, piHomeDir, piSessionsDir, parsePiSession, sessionHeader, newSessionId, piEntry, piUserEntry, piAssistantEntry, piToolResultEntry } = require('./pi-history')
@@ -663,11 +663,8 @@ function activate(context) {
     const context = await loadAgentsContext(folder).catch(() => '')
     return 'You are Plugin Deep, a coding agent. ' +
       (folder ? `Workspace folder: ${folder}. ` : 'No workspace folder is open, so file tools are unavailable. ') +
-      'Use the provided tools to inspect and change workspace files and run commands when the task needs them. ' +
-      'Prefer edit_file for small changes and read_file with offset/limit for large files. ' +
-      'Work fast, like Codex: pick the right tool immediately, batch independent tool calls in one reply, ' +
-      'never repeat a tool call you already made with the same arguments, never search for a file whose path you already know, ' +
-      'and when the answer is ready, answer — do not keep exploring. ' +
+      'Use the provided tools to inspect and change workspace files and run commands when the task needs them.\n' +
+      TOOL_GUIDANCE + '\n' +
       'Answer briefly, in the user\'s language.' +
       (context ? '\n\nUser/agent instructions from AGENTS.md files (global locations like ~/.agents and the DeepAI Desktop pi/dsh homes first, then the workspace; they apply to this conversation):\n' + context : '')
   }

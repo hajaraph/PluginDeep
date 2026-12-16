@@ -628,6 +628,7 @@ function showRead(pre, path, output) {
 function renderStep(row, animate, previousStep) {
   const { status, label, detail, command, toolInput, cwd, exitCode, readPath: path, readOutput, output } = row.step
   const expanded = row.querySelector('.activity-details')?.open
+  const isTool = row.classList.contains('tool-step')
   const caption = document.createElement('span')
   caption.className = 'activity-label'
   if (path) {
@@ -636,15 +637,20 @@ function renderStep(row, animate, previousStep) {
     file.title = path
     file.onclick = () => post('openPath', path)
     file.textContent = path.split(/[\\/]/).slice(-2).join('/')
-    caption.append(t(status === 'running' ? 'Lecture en cours' : 'Lecture'), ' ', file)
+    if (isTool) caption.append(file)
+    else caption.append(t(status === 'running' ? 'Lecture en cours' : 'Lecture'), ' ', file)
   } else if (row.step.type === 'file_change' && status === 'completed' && detail) {
     const file = document.createElement('button')
     file.className = 'file-link'
     file.textContent = detail
     file.onclick = () => vscode.postMessage({ type: 'openStep', text: row.step.runId, id: row.step.id })
-    caption.append(t(label) + ' · ', file)
+    if (isTool) caption.append(file)
+    else caption.append(t(label) + ' · ', file)
   } else {
-    caption.textContent = [t(label), command || (label === 'Demande d’approbation' ? t(detail) : detail)].filter(Boolean).join(' · ')
+    const info = command || (label === 'Demande d’approbation' ? t(detail) : detail)
+    caption.textContent = isTool
+      ? (info || t(label))
+      : [t(label), info].filter(Boolean).join(' · ')
   }
   if (row.classList.contains('tool-step')) {
     const shimmer = document.createElement('span')
