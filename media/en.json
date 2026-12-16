@@ -73,6 +73,7 @@
   "L’image est bien jointe à ce message sous forme de data URL (bloc image). Regarde-la directement : décris ce qu’elle montre et réponds à la demande, sans dire que tu ne la vois pas.": "The image is attached to this message as a data URL (image block). Look at it directly: describe what it shows and answer the request without saying you cannot see it.",
   "Outil indisponible pour cette demande. Utilisez les outils proposés.": "Tool unavailable for this request. Use one of the offered tools.",
   "Résultats répétés. Fin des appels d’outils.": "Repeated results. Tool calls stopped.",
+  "Le modèle a renvoyé un appel d’outil en texte brut. Aucune commande n’a été exécutée à partir de ce texte.": "The model returned a tool call as plain text. No command was executed from that text.",
   "Retirez l’image avant d’en coller une autre.": "Remove the image before pasting another one.",
   "Image invalide. Formats acceptés : PNG, JPEG, WebP ou GIF, 10 Mo maximum.": "Invalid image. Use PNG, JPEG, WebP or GIF up to 10 MB.",
   "Impossible de joindre l’image.": "Could not attach the image.",

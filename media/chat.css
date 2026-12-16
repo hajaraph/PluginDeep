@@ -206,6 +206,12 @@ article button.done::before { content:'✓'; font-size:1.3em }
 .activity-list { list-style:none; margin:4px 0 0; padding:0; max-height:30vh; overflow:auto }
 .activity-list li { position:relative; padding:4px 4px 4px 23px; line-height:1.5 }
 .progress > summary svg { vertical-align:middle; margin:0 6px 2px 0 }
+details.progress > summary { list-style:none }
+details.progress > summary::before {
+  content:""; display:inline-block; vertical-align:middle; margin:0 9px 2px 3px;
+  border:4px solid transparent; border-left:6px solid currentColor; border-right:0
+}
+details.progress[open] > summary::before { transform:rotate(90deg) }
 .progress li > svg { position:absolute; top:calc(.75em - 4px); left:0 }
 .activity-list li::before { position:absolute; left:10px; top:calc(.75em + 5px); width:9px; height:9px; font:bold 11px/9px sans-serif; text-align:center; border-radius:50%; background:var(--glass-base); z-index:1 }
 .activity-list li:not(:last-child)::after { content:''; position:absolute; top:calc(.68em + 15px); left:8px; height:calc(100% - 18px); border-left:1px solid var(--border) }
@@ -250,8 +256,18 @@ article button.done::before { content:'✓'; font-size:1.3em }
   body:not(.vscode-reduce-motion) .pulse i { animation-delay:70ms }
   body:not(.vscode-reduce-motion) .pulse::after { animation-delay:140ms }
   body:not(.vscode-reduce-motion) #activity > *,
-  body:not(.vscode-reduce-motion) #messages > .assistant.enter,
   body:not(.vscode-reduce-motion) #messages > .assistant > .markdown > .enter { animation:step-in 180ms var(--ease-out) }
+  body:not(.vscode-reduce-motion) #messages > .assistant.enter { animation:step-in 200ms var(--ease-out) 50ms backwards }
+  body:not(.vscode-reduce-motion) details.progress.interactive > summary::before { transition:transform 180ms var(--ease-out) }
+  @supports (interpolate-size:allow-keywords) and selector(details::details-content) {
+    body:not(.vscode-reduce-motion) details.progress::details-content {
+      interpolate-size:allow-keywords; overflow:clip; height:0; opacity:0;
+    }
+    body:not(.vscode-reduce-motion) details.progress.interactive::details-content {
+      transition:height 200ms var(--ease-out), opacity 180ms var(--ease-out), content-visibility 200ms allow-discrete
+    }
+    body:not(.vscode-reduce-motion) details.progress[open]::details-content { height:auto; opacity:1 }
+  }
   body:not(.vscode-reduce-motion) .reply-tail { animation:reveal 150ms var(--ease-out) }
   body:not(.vscode-reduce-motion) #activity-toggle svg { transition:transform 180ms var(--ease-out) }
   body:not(.vscode-reduce-motion) #activity-toggle[aria-expanded=true] ~ #steps { animation:reveal 150ms var(--ease-out) }
@@ -296,9 +312,10 @@ body > footer { padding:7px 10px 15px }
 #activity:not([hidden]) + #outbox { border-radius:0 }
 #activity {
   --accent:var(--vscode-charts-blue,#47bbdc);
-  padding:1px 14px 8px; background:linear-gradient(112deg,#ffffff08,#ffffff02)
+  padding:0 14px; overflow:clip; background:linear-gradient(112deg,#ffffff08,#ffffff02)
 }
-#activity-toggle { width:100%; gap:8px; border-radius:7px; padding:8px 0 4px; color:inherit; background:transparent; cursor:default }
+#activity-toggle { width:100%; gap:8px; border-radius:7px; padding:9px 0 4px; color:inherit; background:transparent; cursor:default }
+#steps { padding-bottom:8px }
 #activity-toggle svg { cursor:pointer }
 #activity-toggle:disabled { opacity:1 }
 #activity-toggle:disabled svg { display:none }

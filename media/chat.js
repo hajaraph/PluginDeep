@@ -144,17 +144,8 @@ function renderQueue() {
   }
 }
 
-function update() {
-  const online = connection === 'online'
-  if (!queueingTouched && state.followUpBehavior) queueing = state.followUpBehavior !== 'steer'
-  const directButton = $('#deepaiDirect')
-  directButton.classList.toggle('ready', Boolean(directUser))
-  directButton.title = directUser ? t('DeepAI direct') + ' · ' + directUser
-    : t('Se connecter directement à DeepAI')
-  directButton.setAttribute('aria-label', directButton.title)
-  directButton.disabled = Boolean(state.sending)
-  document.body.classList.toggle('pending', Boolean(state.pending))
-  const busy = state.running || state.sending
+function updateActivity() {
+  if (activity.inert) return
   activity.hidden = !state.running
   const run = runs.get(state.runId)
   toggle.disabled = !run?.steps.size
@@ -176,6 +167,20 @@ function update() {
       phase[state.phase] || t('En attente de ') + (state.activeModel || 'DeepAI')
   const line = $('#phase')
   if (line.textContent !== status) line.textContent = line.title = status
+}
+
+function update() {
+  const online = connection === 'online'
+  if (!queueingTouched && state.followUpBehavior) queueing = state.followUpBehavior !== 'steer'
+  const directButton = $('#deepaiDirect')
+  directButton.classList.toggle('ready', Boolean(directUser))
+  directButton.title = directUser ? t('DeepAI direct') + ' · ' + directUser
+    : t('Se connecter directement à DeepAI')
+  directButton.setAttribute('aria-label', directButton.title)
+  directButton.disabled = Boolean(state.sending)
+  document.body.classList.toggle('pending', Boolean(state.pending))
+  const busy = state.running || state.sending
+  updateActivity()
   $('#image').hidden = !preview.hasAttribute('src')
   $('#image').disabled = Boolean(state.sending)
   $('#image').title = [t('Retirer l’image'), state.imageHint].filter(Boolean).join('\n')
@@ -751,6 +756,10 @@ function activityGroup(runId, reply) {
     box.className = 'progress'
     const count = document.createElement('span')
     summary.append(stepIcon('tools'), count)
+    summary.onclick = event => {
+      if (steps.contains(list)) finishCollapse?.()
+      box.classList.toggle('interactive', event.detail > 0)
+    }
     box.append(summary, list)
     if (reply) reply.before(box)
     else {
@@ -888,21 +897,61 @@ function followSteps() {
   if (list && toggle.getAttribute('aria-expanded') === 'true') list.scrollTop = list.scrollHeight
 }
 
-toggle.onclick = () => {
+let resizeActivity
+let finishCollapse
+
+function animateActivity(from, closing = false) {
+  resizeActivity?.cancel()
+  const to = closing ? 0 : activity.offsetHeight
+  resizeActivity = activity.animate([
+    { height: from + 'px', opacity: 1 },
+    { height: to + 'px', opacity: closing ? 0 : 1 }
+  ], { duration: 200, easing: getComputedStyle(activity).getPropertyValue('--ease-out'), fill: 'backwards' })
+  return resizeActivity
+}
+
+function archiveSteps(run) {
+  const restore = () => run.caption.parentElement.after(run.list)
+  if (state.running || activity.hidden || !motionEnabled() || !steps.contains(run.list)) return restore()
+  // Garder la liste visible pendant le repli, puis réutiliser les mêmes nœuds dans l’historique.
+  activity.inert = true
+  const transition = animateActivity(activity.offsetHeight, true)
+  finishCollapse = transition.onfinish = () => {
+    transition.onfinish = null
+    transition.cancel()
+    finishCollapse = undefined
+    activity.hidden = true
+    activity.inert = false
+    restore()
+  }
+}
+
+toggle.onclick = event => {
   const follow = main.scrollHeight - main.clientHeight - main.scrollTop < 56
+  const from = activity.offsetHeight
   toggle.setAttribute('aria-expanded', String(toggle.getAttribute('aria-expanded') !== 'true'))
   followSteps()
-  if (follow) main.scrollTop = main.scrollHeight
+  if (event.detail && motionEnabled()) animateActivity(from)
+  else resizeActivity?.cancel()
+  if (follow) {
+    main.scrollTop = main.scrollHeight
+    const start = main.scrollTop
+    if (resizeActivity?.playState === 'running') resizeActivity.onfinish = () => {
+      if (main.scrollTop === start) main.scrollTop = main.scrollHeight
+    }
+  }
 }
 
 function refreshActivity() {
   for (const [runId, run] of runs) {
     const live = Boolean(state.running && state.runId === runId)
+    const completed = run.live && !live
     if (run.live !== live) {
       run.live = live
+      run.box.classList.remove('interactive')
       run.box.open = live
       if (live) steps.append(run.list)
-      else run.caption.parentElement.after(run.list)
+      else archiveSteps(run)
     }
     const notes = Math.max(0, run.replies.size - 1)
     run.stepCount = run.steps.size ? run.steps.size + (run.steps.size === 1 ? t(' étape') : t(' étapes')) : ''
@@ -920,6 +969,11 @@ function refreshActivity() {
     } else run.elapsed?.remove()
     run.list.hidden = !run.steps.size
     if (run.caption.textContent !== count) run.caption.textContent = count
+    if (completed && motionEnabled()) {
+      const easing = getComputedStyle(run.box).getPropertyValue('--ease-out')
+      if (count) run.box.animate({ opacity: [0, 1] }, { duration: 180, easing })
+      run.elapsed?.animate({ opacity: [0, 1] }, { duration: 180, delay: 50, fill: 'backwards', easing })
+    }
     if (live && run.changed && run.follow) followSteps()
     run.changed = false
   }
@@ -1464,7 +1518,9 @@ window.addEventListener('message', ({ data }) => {
     if (menu?.button === $('#model') && state.modelsExpireAt !== previousExpiry) modelMenu()
   }
   if (data.state || data.connection) renderQueue()
+  if (data.reset || state.running) finishCollapse?.()
   if (data.reset) {
+    resizeActivity?.cancel()
     pathRequests.clear()
     thumbnails.disconnect()
     viewer.close()

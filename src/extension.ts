@@ -7,7 +7,7 @@ import type { ApiMessage, ImageAttachment, UpstreamModel } from './types.ts'
 import { markdownFileLink, renderMarkdown } from './shared/markdown.ts'
 import { projectFiles, fileReference, folderReference, resolveFolderMention, resolveMention, type FileReference } from './shared/composer.ts'
 import { getToolContext, TOOL_KIND, executeTool, resolveInside } from './agent/tools.ts'
-import { inspectionDefinitions, isProjectOverview, ToolProgress } from './agent/tool-turn.ts'
+import { inspectionDefinitions, isProjectOverview, replyText, ToolProgress } from './agent/tool-turn.ts'
 import { contextTokens, tokenUsage, SUMMARY_PREFIX, piSessionsDir, parsePiSession, sessionHeader, newSessionId, piEntry, piUserEntry, piAssistantEntry, piToolResultEntry, titleFromContent, type PiEntry } from './agent/pi-history.ts'
 import { profileForModel, loadAgentsContext, loadSkills, skillCatalog, expandSkillMentions, skillTool, loadSkillBlock, type Profile, type SkillEntry } from './agent/agent-context.ts'
 import { formatSelection } from './shared/helpers.ts'
@@ -870,6 +870,7 @@ export function activate(context: vscode.ExtensionContext): void {
     let toolCount = 0
     let finishReason = ''
     let repeatHint = ''
+    let retriedToolText = false
     try {
       const root = currentFolder()
       const profile = profileForModel(session.model)
@@ -925,6 +926,7 @@ export function activate(context: vscode.ExtensionContext): void {
           if (session !== directSession) return
           progress = new ToolProgress(profile)
           repeatHint = ''
+          retriedToolText = false
           if (!stepLimit || toolCount < stepLimit) finishReason = ''
           session.rows.push(steerRow)
           session.history.push({ role: 'user', content: steerApi, displayText: steer })
@@ -964,20 +966,31 @@ export function activate(context: vscode.ExtensionContext): void {
             output += delta
             const now = Date.now()
             if (now - last >= 80) {
+              const visible = replyText(profile, output, true)
+              if (!visible) return
               last = now
-              assistantRow.text = output
-              assistantRow.markdownHtml = renderMarkdown(output, session.blocks, assistantId, true)
+              assistantRow.text = visible
+              assistantRow.markdownHtml = renderMarkdown(visible, session.blocks, assistantId, true)
               post({ messages: [{ ...assistantRow }] })
             }
           }
         })
-        output = result.text || output
-        if (finishReason && !output.trim()) output = finishReason
+        const visible = replyText(profile, result.text || output)
+        output = visible ?? ''
         const usage = tokenUsage(result.usage || {})
         think.finish('completed', usage.reasoning)
         finishThink = undefined
         session.lastUsageInput = contextTokens(usage) || session.lastUsageInput
         const incomplete = result.finish === 'length' || result.finish === 'content_filter'
+        const calls = finishReason ? [] : (result.toolCalls || []).filter(call => call.name)
+        if (visible === undefined && !calls.length && !incomplete && !retriedToolText) {
+          retriedToolText = true
+          finishReason = t('Le modèle a renvoyé un appel d’outil en texte brut. Aucune commande n’a été exécutée à partir de ce texte.')
+          assistantRow.streaming = false
+          post({ messages: [{ ...assistantRow }] })
+          continue
+        }
+        if (finishReason && !output.trim()) output = finishReason
         if (incomplete) {
           const notice = result.finish === 'length'
             ? t('Réponse interrompue à la limite de sortie du modèle.')
@@ -988,7 +1001,6 @@ export function activate(context: vscode.ExtensionContext): void {
         assistantRow.text = output
         assistantRow.markdownHtml = renderMarkdown(output, session.blocks, assistantId, false)
         assistantRow.streaming = false
-        const calls = finishReason ? [] : (result.toolCalls || []).filter(call => call.name)
         if (!calls.length) {
           if (!finishReason && !incomplete && apiImages.length && !session.imageRetried && deniedImage(output)) {
             session.imageRetried = true
