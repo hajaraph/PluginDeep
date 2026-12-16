@@ -3,11 +3,11 @@ const { mkdtemp, mkdir, readFile, rm, writeFile } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { test } = require('node:test')
-const { TOOL_DEFS, TOOL_GUIDANCE, executeTool, resolveInside, readableOutside } = require('./tools')
+const { getToolContext, detectTools, executeTool, resolveInside, readableOutside } = require('./tools')
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'plugindeep-tools-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }))
   return root
 }
 
@@ -85,17 +85,18 @@ test('run_command exécute et rapporte le code de sortie', async t => {
   assert.match(out, /v\d+\.\d+/)
 })
 
-test('les descriptions orientent vers le bon outil pour chaque tâche', () => {
-  const byName = Object.fromEntries(TOOL_DEFS.map(def => [def.function.name, def.function.description]))
+test('les descriptions orientent vers le bon outil pour chaque tâche', async () => {
+  const { defs, guidance } = await getToolContext()
+  const byName = Object.fromEntries(defs.map(def => [def.function.name, def.function.description]))
   assert.match(byName.read_file, /NEVER read files with run_command/)
   assert.match(byName.edit_file, /default tool for any change to an existing file/)
   assert.match(byName.write_file, /edit_file instead for targeted changes/)
   assert.match(byName.list_files, /Do NOT use it to read file contents/)
   assert.match(byName.search, /use list_files to find files by name/i)
   assert.match(byName.run_command, /NEVER use it to read, list, search, create, or edit files/)
-  assert.match(TOOL_GUIDANCE, /Known file to inspect -> read_file/)
-  assert.match(TOOL_GUIDANCE, /Unknown text, symbol, or code location -> search/)
-  assert.match(TOOL_GUIDANCE, /Targeted change to an existing file -> read_file first, then edit_file/)
+  assert.match(guidance, /Known file to inspect -> read_file/)
+  assert.match(guidance, /Unknown text, symbol, or code location -> search/)
+  assert.match(guidance, /Targeted change to an existing file -> read_file first, then edit_file/)
 })
 
 test('les alias de paramètres courants sont normalisés', async t => {
@@ -145,8 +146,80 @@ test('run_command accepte plusieurs shells et signale un shell inconnu', async t
   } else {
     assert.match(await executeTool('run_command', { command: 'echo sh-ok', shell: 'sh' }, root), /sh-ok/)
   }
-  assert.match(await executeTool('run_command', { command: 'node --version', shell: 'auto' }, root), /\[code 0\]/)
-  assert.match(await executeTool('run_command', { command: 'echo x', shell: 'nope' }, root), /shell inconnu.*auto, powershell, pwsh, cmd, bash, sh, zsh, fish/)
-  const runDef = TOOL_DEFS.find(def => def.function.name === 'run_command').function
-  assert.deepEqual(runDef.parameters.properties.shell.enum, ['auto', 'powershell', 'pwsh', 'cmd', 'bash', 'sh', 'zsh', 'fish'])
+  const context = await getToolContext()
+  assert.equal(await getToolContext(), context)
+  const out = await executeTool('run_command', { command: 'node --version', shell: 'auto' }, root)
+  assert.ok(out.startsWith(`[code 0] [${context.shell}]`))
+  for (const shell of ['nope', 'constructor', '__proto__', 2]) {
+    assert.match(await executeTool('run_command', { shell, command: 'echo x' }, root), /shell inconnu.*auto/)
+  }
+  if (process.platform !== 'win32') {
+    assert.match(await executeTool('run_command', { command: 'echo x', shell: 'cmd' }, root), /indisponible/)
+  }
+})
+
+test('run_command expose uniquement les shells installés et la syntaxe de l’hôte', async () => {
+  const systems = [
+    ['win32', 'Windows', ['powershell', 'pwsh', 'cmd'], 'powershell', /\$env:CI.*npm\.cmd test/],
+    ['win32', 'Windows', ['pwsh', 'cmd'], 'pwsh', /PowerShell/],
+    ['win32', 'Windows', ['cmd'], 'cmd', /set "CI=true"/],
+    ['darwin', 'macOS', ['bash', 'sh', 'zsh'], 'zsh', /BSD/],
+    ['linux', 'Linux', ['bash', 'sh'], 'bash', /CI=true npm test/],
+    ['linux', 'Linux', ['sh'], 'sh', /POSIX sh only/],
+    ['freebsd', 'freebsd', ['sh'], 'sh', /POSIX sh only/]
+  ]
+  for (const [platform, host, installed, expected, syntax] of systems) {
+    const bin = platform === 'win32' ? 'D:\\bin\\' : '/bin/'
+    const paths = installed.map(name => bin + name + (platform === 'win32' ? '.exe' : ''))
+    const context = await detectTools(platform, { PATH: bin }, file => paths.includes(file))
+    assert.equal(context.shell, expected)
+    assert.equal(context.files.get(expected), paths[installed.indexOf(expected)])
+    const def = context.defs.find(tool => tool.function.name === 'run_command').function
+    assert.deepEqual(def.parameters.properties.shell.enum, ['auto', ...installed])
+    assert.ok(def.description.includes(host))
+    assert.ok(def.parameters.properties.command.description.includes(expected))
+    assert.ok(context.guidance.includes(`on ${host}.`))
+    assert.match(context.guidance, syntax)
+    if (platform !== 'win32') assert.doesNotMatch(context.guidance, /Windows|PowerShell|npm\.cmd/)
+  }
+})
+
+test('la détection ignore les chemins relatifs et le lanceur WSL et masque run_command sans shell', async () => {
+  const tools = await detectTools('win32', { PATH: '.;bin;C:\\Windows\\System32' }, file => {
+    assert.match(file, /^[A-Z]:\\/)
+    return file.toLowerCase().endsWith('\\bash.exe')
+  })
+  assert.equal(tools.shell, undefined)
+  assert.ok(!tools.defs.some(tool => tool.function.name === 'run_command'))
+  assert.match(tools.guidance, /Command execution is unavailable/)
+})
+
+test('les shells locaux conservent les guillemets et les variables de la commande', async t => {
+  const root = await fixture(t)
+  const { files } = await getToolContext()
+  for (const shell of files.keys()) {
+    const prefix = {
+      cmd: 'set "PLUGIN_TEST=ok" && ',
+      powershell: '$env:PLUGIN_TEST = "ok"; ',
+      pwsh: '$env:PLUGIN_TEST = "ok"; ',
+      fish: 'env PLUGIN_TEST=ok '
+    }[shell] || 'PLUGIN_TEST=ok '
+    const command = prefix + 'node -p "process.env.PLUGIN_TEST"'
+    const out = await executeTool('run_command', { shell, command }, root)
+    assert.equal(out, `[code 0] [${shell}]\nok`)
+  }
+})
+
+test('run_command distingue une annulation d’un délai dépassé', async t => {
+  const root = await fixture(t)
+  const controller = new AbortController()
+  controller.abort()
+  const out = await executeTool('run_command', { command: 'echo unexpected' }, root, controller.signal)
+  assert.match(out, /ABORTED/)
+  assert.doesNotMatch(out, /délai dépassé|unexpected/)
+  const active = new AbortController()
+  const command = process.platform === 'win32' ? 'Start-Sleep -Seconds 2' : 'exec sleep 2'
+  const running = executeTool('run_command', { command }, root, active.signal)
+  setTimeout(() => active.abort(), 30)
+  assert.match(await running, /ABORTED/)
 })

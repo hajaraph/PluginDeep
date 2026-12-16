@@ -62,4 +62,4 @@ function renderMarkdown(text, blocks, id, streaming) {
   return markdown.renderer.render(tokens, options, env)
 }
 
-module.exports = { renderMarkdown, markdownFileLink, highlight, escapeHtml: markdown.utils.escapeHtml }
+module.exports = { renderMarkdown, markdownFileLink, highlight }

@@ -4,10 +4,10 @@ const { randomBytes } = require('node:crypto')
 const { readFileSync } = require('node:fs')
 const { markdownFileLink, renderMarkdown } = require('./markdown')
 const { projectFiles, fileReference, folderReference, resolveFolderMention, resolveMention } = require('./composer')
-const { TOOL_DEFS, TOOL_KIND, TOOL_GUIDANCE, executeTool, resolveInside } = require('./tools')
+const { getToolContext, TOOL_KIND, executeTool, resolveInside } = require('./tools')
 const { appendFile, mkdir, readdir, readFile, stat, unlink, writeFile } = require('node:fs/promises')
 const { homedir } = require('node:os')
-const { SUMMARY_PREFIX, piHomeDir, piSessionsDir, parsePiSession, sessionHeader, newSessionId, piEntry, piUserEntry, piAssistantEntry, piToolResultEntry, titleFromContent, userContent } = require('./pi-history')
+const { SUMMARY_PREFIX, piHomeDir, piSessionsDir, parsePiSession, sessionHeader, newSessionId, piEntry, piUserEntry, piAssistantEntry, piToolResultEntry, titleFromContent } = require('./pi-history')
 const { formatSelection } = require('./helpers')
 const { DEEPAI_SECRET_KEY, parseAccount, startDeepAISignIn } = require('./deepai-auth')
 const { DeepAIClient, defaultEffort, detectMachineFingerprint, effortsForModel, isFreeModel } = require('./deepai-client')
@@ -702,13 +702,13 @@ function activate(context) {
       /(image|photo|screenshot|capture|pièce jointe|attachment)/i.test(String(text || ''))
   }
 
-  async function agentSystemPrompt() {
+  async function agentSystemPrompt(guidance) {
     const folder = currentFolder()
     const context = await loadAgentsContext(folder).catch(() => '')
     return 'You are Plugin Deep, a coding agent. ' +
       (folder ? `Workspace folder: ${folder}. ` : 'No workspace folder is open, so file tools are unavailable. ') +
       'Use the provided tools to inspect and change workspace files and run commands when the task needs them.\n' +
-      TOOL_GUIDANCE + '\n' +
+      (guidance ? guidance + '\n' : '') +
       'Answer briefly, in the user\'s language.' +
       (context ? '\n\nUser/agent instructions from AGENTS.md files (global locations like ~/.agents and the DeepAI Desktop pi/dsh homes first, then the workspace; they apply to this conversation):\n' + context : '')
   }
@@ -844,8 +844,11 @@ function activate(context) {
     session.turnId = turnId
     const turnStart = Date.now()
     await maybeCompact(session)
-    const mcpDefs = await ensureMcpTools().catch(() => mcpToolDefs)
-    const apiMessages = [{ role: 'system', content: await agentSystemPrompt() }, ...session.history]
+    const [mcpDefs, localTools] = await Promise.all([
+      ensureMcpTools().catch(() => mcpToolDefs),
+      root ? getToolContext() : { defs: [] }
+    ])
+    const apiMessages = [{ role: 'system', content: await agentSystemPrompt(localTools.guidance) }, ...session.history]
     if (apiImages.length) {
       const last = apiMessages[apiMessages.length - 1]
       apiMessages[apiMessages.length - 1] = {
@@ -905,7 +908,7 @@ function activate(context) {
         }
         const result = await directClient.chat({
           model: session.model, effort: session.effortId, messages: apiMessages,
-          tools: [...(root ? TOOL_DEFS : []), ...mcpDefs], signal: session.abort.signal,
+          tools: [...localTools.defs, ...mcpDefs], signal: session.abort.signal,
           onReasoning: delta => {
             reasoning += delta
             const now = Date.now()

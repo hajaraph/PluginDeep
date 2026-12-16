@@ -1,9 +1,3 @@
-function localOrigin(value) {
-  const match = /^(?:http:\/\/(localhost|127\.0\.0\.1):)?([1-9]\d{0,4})\/?$/.exec(value.trim())
-  if (!match || Number(match[2]) > 65535) return
-  return 'http://' + (match[1] || '127.0.0.1') + ':' + match[2]
-}
-
 function formatSelection(document, selection, name) {
   const text = document.getText(selection)
   const first = selection.start.line + 1
@@ -12,4 +6,4 @@ function formatSelection(document, selection, name) {
   return [name + ':' + first + (last > first ? '-' + last : ''), fence + document.languageId, text, fence].join('\n')
 }
 
-module.exports = { localOrigin, formatSelection }
+module.exports = { formatSelection }

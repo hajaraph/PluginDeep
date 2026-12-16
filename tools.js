@@ -1,6 +1,6 @@
 const { execFile } = require('node:child_process')
-const { readFile, writeFile, mkdir, readdir, stat } = require('node:fs/promises')
-const { isAbsolute, join, normalize, relative, sep } = require('node:path')
+const { access, constants, readFile, writeFile, mkdir, readdir, stat } = require('node:fs/promises')
+const { isAbsolute, join, normalize, relative, posix, win32 } = require('node:path')
 const { projectFiles } = require('./composer')
 
 const MAX_READ_LINES = 200
@@ -15,7 +15,7 @@ const TOOL_KIND = {
   write_file: 'write', edit_file: 'write', run_command: 'command'
 }
 
-const TOOL_DEFS = [
+const FILE_TOOLS = [
   {
     type: 'function',
     function: {
@@ -92,20 +92,23 @@ const TOOL_DEFS = [
         required: ['query'], additionalProperties: false
       }
     }
-  },
-  {
+  }
+]
+
+function commandDefinition(host, shell, available) {
+  return {
     type: 'function',
     function: {
       name: 'run_command',
-      description: 'Run a shell command in the workspace root. Choose the shell with "shell" when syntax or availability requires it: powershell (default Windows), pwsh, cmd (Windows), bash, sh (default other OS), zsh, fish. Use ONLY to execute code: tests, builds, package managers, git, scripts, or other CLI commands. NEVER use it to read, list, search, create, or edit files — use read_file, list_files, search, write_file, or edit_file instead. Output is capped; default timeout 120s, max 600s.',
+      description: `Run a command in the workspace root on ${host} (default shell: ${shell}). Use ONLY to execute code: tests, builds, package managers, git, scripts, or other CLI commands. NEVER use it to read, list, search, create, or edit files — use read_file, list_files, search, write_file, or edit_file instead. Output is capped; default timeout 120s, max 600s.`,
       parameters: {
         type: 'object',
         properties: {
-          command: { type: 'string', description: 'Command to execute in the workspace root' },
+          command: { type: 'string', description: `Use ${shell} syntax unless selecting another shell explicitly.` },
           shell: {
             type: 'string',
-            enum: ['auto', 'powershell', 'pwsh', 'cmd', 'bash', 'sh', 'zsh', 'fish'],
-            description: 'Shell to run the command with: powershell (default Windows), pwsh, cmd (Windows), bash, sh (default macOS/Linux), zsh, fish; auto picks the OS default. On Windows the default is Windows PowerShell 5.1: write PowerShell syntax (Get-ChildItem, no "ls -la", no "&&" or "||" or "2>/dev/null"). Pass shell="bash" for POSIX syntax when Git Bash is installed.'
+            enum: ['auto', ...available],
+            description: `Omit or use auto for ${shell}. Only override for syntax specific to another listed shell.`
           },
           timeout: { type: 'integer', minimum: 1, maximum: 600, description: 'Timeout in seconds (default 120, max 600)' }
         },
@@ -113,17 +116,15 @@ const TOOL_DEFS = [
       }
     }
   }
-]
+}
 
-const TOOL_GUIDANCE = [
+const TOOL_RULES = [
   'Tool selection rules (follow strictly, like Codex):',
   '- Known file to inspect -> read_file. Never use run_command (cat, Get-Content, type, head, tail, sed) to read files.',
   '- Unknown file name or path -> list_files (with path/pattern). Never use search or run_command to discover paths.',
   '- Unknown text, symbol, or code location -> search. Never grep/rg/findstr via run_command, never read files in a loop.',
   '- Targeted change to an existing file -> read_file first, then edit_file with an exact unique old_text. Never use write_file or shell redirection for a small patch.',
   '- New file or intentional full rewrite -> write_file.',
-  '- Tests, builds, package managers, git, or executing code -> run_command. Never use the shell for file operations.',
-  '- On Windows, run_command defaults to Windows PowerShell 5.1: use PowerShell syntax (Get-ChildItem, Select-String), never ls -la, wc, cat, &&, || or 2>/dev/null. Pass shell="bash" if POSIX syntax is really needed.',
   '- Batch independent read/search/list calls in one reply, never repeat an identical call, and answer as soon as you have enough information.',
   '- When a tool result mentions a next offset or remaining lines, continue reading that file instead of re-calling the same request.'
 ].join('\n')
@@ -356,98 +357,120 @@ async function searchTool(args, root) {
   return matches.length ? matches.join('\n') : 'Aucun résultat.'
 }
 
-const SHELLS = ['powershell', 'pwsh', 'cmd', 'bash', 'sh', 'zsh', 'fish']
-const SHELL_ALIASES = {
-  auto: 'auto', ps: 'powershell', powershell: 'powershell', 'powershell.exe': 'powershell',
-  pwsh: 'pwsh', 'pwsh.exe': 'pwsh', cmd: 'cmd', 'cmd.exe': 'cmd',
-  bash: 'bash', 'bash.exe': 'bash', sh: 'sh', 'sh.exe': 'sh',
-  zsh: 'zsh', 'zsh.exe': 'zsh', fish: 'fish', 'fish.exe': 'fish'
-}
 const SHELL_ARGS = {
   powershell: command => ['-NoProfile', '-NonInteractive', '-Command', command],
   pwsh: command => ['-NoProfile', '-NonInteractive', '-Command', command],
-  cmd: command => ['/d', '/s', '/c', command],
+  // Avec /s /c, cmd retire les guillemets externes et préserve ceux de la commande.
+  cmd: command => ['/d', '/s', '/c', `"${command}"`],
   bash: command => ['-c', command],
   sh: command => ['-c', command],
   zsh: command => ['-c', command],
   fish: command => ['-c', command]
 }
+const SHELLS = Object.keys(SHELL_ARGS)
 
-function defaultShell() {
-  return process.platform === 'win32' ? 'powershell' : 'sh'
+async function isExecutable(file) {
+  try {
+    await access(file, constants.X_OK)
+    return (await stat(file)).isFile()
+  } catch { return false }
 }
 
-function normalizeShell(value) {
-  if (typeof value !== 'string' || !value.trim() || value.trim().toLowerCase() === 'auto') {
-    return defaultShell()
-  }
-  const key = value.trim().toLowerCase()
-  const shell = SHELL_ALIASES[key]
-  if (!shell || shell === 'auto') {
-    throw new Error(`shell inconnu : ${value}. Shells acceptés : auto, ${SHELLS.join(', ')}.`)
-  }
-  return shell
-}
+async function detectTools(platform, env, executable = isExecutable) {
+  const win = platform === 'win32'
+  const path = win ? win32 : posix
+  const dirs = (env.PATH || '').split(path.delimiter)
+  const system = path.join(env.SystemRoot || 'C:\\Windows', 'System32')
+  const programs = [env.ProgramFiles, env['ProgramFiles(x86)']].filter(Boolean)
+  const gitBins = programs.flatMap(base => [path.join(base, 'Git', 'bin'), path.join(base, 'Git', 'usr', 'bin')])
+  const preferred = win ? {
+    powershell: [path.join(system, 'WindowsPowerShell', 'v1.0')],
+    pwsh: programs.map(base => path.join(base, 'PowerShell', '7')),
+    cmd: [system],
+    bash: gitBins,
+    sh: gitBins
+  } : {}
 
-function shellCandidates(shell) {
-  const win = process.platform === 'win32'
-  if (shell === 'cmd') {
-    if (!win) throw new Error('shell "cmd" est disponible uniquement sous Windows.')
-    return [process.env.ComSpec || 'cmd.exe', 'cmd.exe']
-  }
-  if (shell === 'powershell') return win ? ['powershell.exe', 'powershell'] : ['powershell', 'pwsh']
-  if (shell === 'pwsh') return win ? ['pwsh.exe', 'pwsh'] : ['pwsh']
-  if (shell === 'bash' || shell === 'sh') {
-    const candidates = shell === 'bash' ? ['bash'] : ['/bin/sh', 'sh']
-    if (win) {
-      const programFiles = process.env.ProgramFiles || 'C:\\Program Files'
-      const programFilesX86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)'
-      const gitRoot = [programFiles, programFilesX86].flatMap(base => [
-        join(base, 'Git', 'bin', `${shell}.exe`),
-        join(base, 'Git', 'usr', 'bin', `${shell}.exe`)
-      ])
-      candidates.push(...gitRoot, `C:\\Windows\\System32\\${shell}.exe`)
+  const files = new Map()
+  await Promise.all(SHELLS.map(async shell => {
+    if (!win && shell === 'cmd') return
+    const locations = win ? (preferred[shell] || []) : ['/bin', '/usr/bin']
+    for (const dir of new Set([...locations, ...dirs])) {
+      if (!path.isAbsolute(dir)) continue
+      // Le lanceur WSL de System32 ne garantit pas un Bash local dans le projet.
+      if (win && shell === 'bash' && path.resolve(dir).toLowerCase() === system.toLowerCase()) continue
+      const file = path.join(dir, win ? shell + '.exe' : shell)
+      if (await executable(file)) {
+        files.set(shell, file)
+        return
+      }
     }
-    return [...new Set(candidates)]
+  }))
+
+  const available = SHELLS.filter(name => files.has(name))
+  const priority = win ? ['powershell', 'pwsh', 'cmd'] :
+    platform === 'darwin' ? ['zsh', 'sh', 'bash'] : ['bash', 'sh', 'zsh']
+  const shell = priority.find(name => files.has(name)) || available[0]
+  const host = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' }[platform] || platform
+  const defs = [...FILE_TOOLS]
+  let guidance = TOOL_RULES + '\n'
+  if (shell) {
+    defs.push(commandDefinition(host, shell, available))
+    guidance += `- run_command executes tests, builds and CLI tools on ${host}. Never use it for file operations. ` +
+      `Use shell="auto" (${shell}). Available shells: ${available.join(', ')}. ` +
+      `Use the selected shell's syntax directly, without wrapping it in another shell. ` +
+      commandSyntax(shell, platform)
+  } else {
+    guidance += `- No supported shell detected on ${host}. Command execution is unavailable.`
   }
-  if (shell === 'zsh' || shell === 'fish') return win ? [`${shell}.exe`, shell] : [shell]
-  return [shell]
+  return { defs, guidance, files, shell }
 }
 
-function runOne(file, args, command, options, signal) {
-  return new Promise(resolve => {
-    const child = execFile(file, [...args(command)], options, done)
-    const onAbort = () => child.kill()
-    signal?.addEventListener?.('abort', onAbort, { once: true })
-    function done(error, stdout, stderr) {
-      signal?.removeEventListener?.('abort', onAbort)
-      resolve({ error, stdout, stderr })
-    }
-  })
+function commandSyntax(shell, platform) {
+  if (shell === 'powershell' || shell === 'pwsh') {
+    const npm = platform === 'win32' ? 'npm.cmd' : 'npm'
+    return `Use PowerShell syntax, e.g. $env:CI = "true"; ${npm} test. Avoid &&, ||, export and /dev/null. Run dependent commands separately and check exit codes.`
+  }
+  if (shell === 'cmd') return 'Use cmd.exe syntax, e.g. set "CI=true" && npm.cmd test. Use %VAR% for variables.'
+  if (shell === 'fish') return 'Use fish syntax, e.g. env CI=true npm test. Chain with and.'
+  return 'Use Unix paths and shell syntax, e.g. CI=true npm test && npm run build. ' +
+    (shell === 'sh' ? 'Use POSIX sh only, no [[ ]], source or Bash arrays. ' : '') +
+    (platform === 'darwin' ? 'Use macOS BSD options. Do not assume GNU tools.' : '')
+}
+
+let toolsPromise
+function getToolContext() {
+  return toolsPromise ??= detectTools(process.platform, process.env)
+}
+
+function normalizeShell(value, { shell, files }) {
+  const key = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  if (value == null || (typeof value === 'string' && (!key || key === 'auto'))) return shell
+  const name = key === 'ps' ? 'powershell' : key.replace(/\.exe$/, '')
+  if (!SHELLS.includes(name)) throw new Error(`shell inconnu. Shells disponibles : auto, ${[...files.keys()].join(', ')}.`)
+  if (!files.has(name)) throw new Error(`shell "${name}" indisponible. Utilisez auto (${shell}) avec la syntaxe adaptée.`)
+  return name
 }
 
 async function runCommandTool(args, root, signal) {
   if (typeof args.command !== 'string' || !args.command.trim()) return 'Erreur (run_command) : commande manquante.'
-  let shell
-  try { shell = normalizeShell(args.shell) } catch (error) { return `Erreur (run_command) : ${error.message}` }
+  const context = await getToolContext()
+  if (!context.shell) return 'Erreur (run_command) : aucun shell disponible.'
+  const shell = normalizeShell(args.shell, context)
+  if (signal?.aborted) return '[code ABORTED] (annulé)'
   const timeout = Math.min(600, Math.max(1, Math.floor(args.timeout) || 120)) * 1000
-  const options = { cwd: root, timeout, windowsHide: true, maxBuffer: 1024 * 1024 }
-  let result
-  for (const file of shellCandidates(shell)) {
-    if (signal?.aborted) {
-      result = { error: { code: 'ABORTED', signal: 'SIGTERM' }, stdout: '', stderr: '' }
-      break
-    }
-    result = await runOne(file, SHELL_ARGS[shell], args.command, options, signal)
-    if (result.error?.code !== 'ENOENT') break
+  const options = { cwd: root, timeout, signal, windowsHide: true, windowsVerbatimArguments: shell === 'cmd', maxBuffer: 1024 * 1024 }
+  const file = context.files.get(shell)
+  const { error, stdout, stderr } = await new Promise(resolve => {
+    execFile(file, SHELL_ARGS[shell](args.command), options, (error, stdout, stderr) => resolve({ error, stdout, stderr }))
+  })
+  if (error?.code === 'ENOENT') {
+    return `Erreur (run_command) : shell "${shell}" ou dossier de travail introuvable. Rechargez la fenêtre si les shells ont changé.`
   }
-  if (result.error?.code === 'ENOENT') {
-    return `Erreur (run_command) : shell "${shell}" introuvable sur cette plateforme. Essayez ${SHELLS.join(', ')}.`
-  }
-  const { error, stdout, stderr } = result
+  if (signal?.aborted) return '[code ABORTED] (annulé)'
   const output = [stdout, stderr].filter(Boolean).join('\n').trim()
   const code = error ? (error.code ?? error.signal ?? 'erreur') : 0
-  return cap(`[code ${code}]${error?.killed ? ' (délai dépassé)' : ''}\n${output || '(aucune sortie)'}`)
+  return cap(`[code ${code}] [${shell}]${error?.killed ? ' (délai dépassé)' : ''}\n${output || '(aucune sortie)'}`)
 }
 
 async function executeTool(name, args, root, signal) {
@@ -471,4 +494,4 @@ async function executeTool(name, args, root, signal) {
   }
 }
 
-module.exports = { TOOL_DEFS, TOOL_KIND, TOOL_GUIDANCE, executeTool, resolveInside, readableOutside }
+module.exports = { getToolContext, detectTools, TOOL_KIND, executeTool, resolveInside, readableOutside }
