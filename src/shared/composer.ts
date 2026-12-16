@@ -10,14 +10,17 @@ export interface FileReference {
 
 type FileUri = Pick<Uri, 'scheme' | 'fsPath'>
 
+export function isProjectPath(path: string): boolean {
+  if (!path || isAbsolute(path) || path.length > 2048 || /(^|\/)(?:\.\.|\.git|\.codegraph|node_modules|\.ssh)(\/|$)/i.test(path)) return false
+  return !/(^|\/)(?:\.env(?:\..*)?|\.npmrc|\.netrc|id_(rsa|dsa|ecdsa|ed25519)|credentials\.json)$|\.(?:pem|key|pfx|p12)$/i.test(path)
+}
+
 function projectFiles(root: string, uris: readonly FileUri[]): Set<string> {
   const files = new Set<string>()
   for (const uri of uris) {
     if (uri.scheme !== 'file') continue
     const path = relative(root, uri.fsPath).replaceAll('\\', '/')
-    if (!path || isAbsolute(path) || path.length > 2048 || /(^|\/)(?:\.\.|\.git|\.codegraph|node_modules|\.ssh)(\/|$)/i.test(path)) continue
-    if (/(^|\/)(?:\.env(?:\..*)?|\.npmrc|\.netrc|id_(rsa|dsa|ecdsa|ed25519)|credentials\.json)$|\.(?:pem|key|pfx|p12)$/i.test(path)) continue
-    files.add(path)
+    if (isProjectPath(path)) files.add(path)
   }
   return files
 }

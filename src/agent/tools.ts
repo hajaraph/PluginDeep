@@ -1,7 +1,7 @@
 import { execFile, type ExecFileException } from 'node:child_process'
 import { access, constants, readFile, writeFile, mkdir, readdir, stat, realpath } from 'node:fs/promises'
-import { dirname, isAbsolute, join, normalize, relative, posix, win32 } from 'node:path'
-import { projectFiles } from '../shared/composer.ts'
+import { dirname, isAbsolute, join, normalize, relative, resolve, posix, win32 } from 'node:path'
+import { isProjectPath } from '../shared/composer.ts'
 import type { ToolDefinition } from '../types.ts'
 
 type ShellName = 'powershell' | 'pwsh' | 'cmd' | 'bash' | 'sh' | 'zsh' | 'fish'
@@ -72,7 +72,7 @@ const FILE_TOOLS: ToolDefinition[] = [
     type: 'function',
     function: {
       name: 'list_files',
-      description: 'Find workspace file paths by name or glob, optionally within a subfolder. Returns up to 200 paths.',
+      description: 'Start here for project structure. Call with {} to list workspace files recursively, or filter by name or glob within a subfolder. Returns up to 200 paths.',
       parameters: {
         type: 'object',
         properties: {
@@ -105,7 +105,7 @@ function commandDefinition(host: string, shell: ShellName, available: ShellName[
     type: 'function',
     function: {
       name: 'run_command',
-      description: `Run tests, builds, scripts or other CLI commands in the workspace root on ${host} (default shell: ${shell}). Returns the exit code and capped output.`,
+      description: `Run tests, builds, scripts or other CLI commands in the workspace root on ${host} (default shell: ${shell}). For project exploration use list_files, search and read_file. Output is returned directly. Do not redirect it to scratch files.`,
       parameters: {
         type: 'object',
         properties: {
@@ -193,25 +193,28 @@ function cap(text: string, max = MAX_CHARS): string {
   return text.slice(0, head) + `\n…[tronqué, ${text.length} caractères au total]…\n` + text.slice(-tail)
 }
 
-async function workspaceFiles(root: string): Promise<string[]> {
+async function workspaceFiles(root: string, path: unknown): Promise<string[]> {
+  const atRoot = !path || (typeof path === 'string' && resolve(root, path) === resolve(root))
+  const scope = atRoot ? '' : resolveInside(root, path).rel
   const found: string[] = []
-  const stack: string[] = [root]
+  const stack: string[] = ['']
   while (stack.length && found.length < MAX_SCAN) {
-    const dir = stack.pop()
-    if (!dir) continue
+    const dir = stack.pop()!
     let entries
-    try { entries = await readdir(dir, { withFileTypes: true }) } catch { continue }
+    try { entries = await readdir(join(root, dir), { withFileTypes: true }) } catch { continue }
     for (const entry of entries) {
+      const rel = dir ? dir + '/' + entry.name : entry.name
+      if (!isProjectPath(rel)) continue
+      const inScope = !scope || rel === scope || rel.startsWith(scope + '/')
       if (entry.isDirectory()) {
-        stack.push(join(dir, entry.name))
-      } else if (entry.isFile()) {
-        found.push(join(dir, entry.name))
+        if (inScope || scope.startsWith(rel + '/')) stack.push(rel)
+      } else if (inScope && entry.isFile()) {
+        found.push(rel)
         if (found.length >= MAX_SCAN) break
       }
     }
   }
-  const uris = found.map(fsPath => ({ scheme: 'file', fsPath }))
-  return [...projectFiles(root, uris)].sort()
+  return found.sort()
 }
 
 function globToRegExp(pattern: string): RegExp {
@@ -314,11 +317,7 @@ async function editFileTool(args: ToolArgs, root: string): Promise<string> {
 }
 
 async function listFilesTool(args: ToolArgs, root: string): Promise<string> {
-  let files = await workspaceFiles(root)
-  if (args.path) {
-    const { rel } = resolveInside(root, args.path)
-    files = files.filter(file => file === rel || file.startsWith(rel + '/'))
-  }
+  let files = await workspaceFiles(root, args.path)
   if (typeof args.pattern === 'string' && args.pattern.trim()) {
     const pattern = args.pattern.trim()
     const regex = pattern.includes('*') ? globToRegExp(pattern) : null
@@ -334,12 +333,7 @@ async function searchTool(args: ToolArgs, root: string): Promise<string> {
   if (typeof args.query !== 'string' || !args.query) throw new Error('Requête manquante.')
   let regex
   try { regex = new RegExp(args.query) } catch { regex = null }
-  let files = await workspaceFiles(root)
-  if (args.path) {
-    const { rel, target } = resolveInside(root, args.path)
-    const info = await stat(target).catch(() => undefined)
-    files = info?.isFile() ? [rel] : files.filter(file => file === rel || file.startsWith(rel + '/'))
-  }
+  const files = await workspaceFiles(root, args.path)
   const matches = []
   for (const rel of files) {
     if (matches.length >= MAX_MATCHES) break
@@ -360,9 +354,13 @@ async function searchTool(args: ToolArgs, root: string): Promise<string> {
   return matches.length ? matches.join('\n') : 'Aucun résultat.'
 }
 
+// execFile décode les flux en UTF-8, y compris avec Windows PowerShell 5.1.
+const powerShellArgs = (command: string) => ['-NoProfile', '-NonInteractive', '-Command',
+  '$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n' + command]
+
 const SHELL_ARGS: Record<ShellName, (command: string) => string[]> = {
-  powershell: command => ['-NoProfile', '-NonInteractive', '-Command', command],
-  pwsh: command => ['-NoProfile', '-NonInteractive', '-Command', command],
+  powershell: powerShellArgs,
+  pwsh: powerShellArgs,
   // Avec /s /c, cmd retire les guillemets externes et préserve ceux de la commande.
   cmd: command => ['/d', '/s', '/c', `"${command}"`],
   bash: command => ['-c', command],

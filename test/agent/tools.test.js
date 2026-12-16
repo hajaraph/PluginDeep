@@ -78,6 +78,19 @@ test('search trouve les occurrences, list_files filtre par glob', async t => {
   assert.match(list, /src\/b\.js/)
 })
 
+test('list_files et search acceptent la racine et respectent les sous-dossiers', async t => {
+  const root = await fixture(t)
+  for (const dir of ['src', 'src-old', 'node_modules']) {
+    await mkdir(join(root, dir))
+    await writeFile(join(root, dir, 'index.js'), 'export const answer = 42')
+  }
+  for (const path of ['.', root]) {
+    assert.equal(await executeTool('list_files', { path }, root), 'src-old/index.js\nsrc/index.js')
+  }
+  assert.equal(await executeTool('list_files', { path: 'src' }, root), 'src/index.js')
+  assert.equal(await executeTool('search', { path: 'src', query: 'answer' }, root), 'src/index.js:1: export const answer = 42')
+})
+
 test('run_command exécute et rapporte le code de sortie', async t => {
   const root = await fixture(t)
   const out = await executeTool('run_command', { command: 'node --version' }, root)
@@ -139,7 +152,7 @@ test('un outil inconnu liste les outils disponibles', async t => {
 test('run_command accepte plusieurs shells et signale un shell inconnu', async t => {
   const root = await fixture(t)
   if (process.platform === 'win32') {
-    assert.match(await executeTool('run_command', { command: 'Write-Output "ps-ok"', shell: 'powershell' }, root), /ps-ok/)
+    assert.match(await executeTool('run_command', { command: 'Write-Output "Présentation — française"', shell: 'powershell' }, root), /Présentation — française/)
     assert.match(await executeTool('run_command', { command: 'echo cmd-ok', shell: 'cmd' }, root), /cmd-ok/)
     assert.match(await executeTool('run_command', { command: 'echo alias-ok', shell: 'cmd.exe' }, root), /alias-ok/)
   } else {

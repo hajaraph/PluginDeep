@@ -1,10 +1,10 @@
-# PluginDeep 0.7.56
+﻿# PluginDeep 0.7.56
 
 Independent chat for DeepAI Code in the VS Code / VSCodium activity bar under Windows. The panel communicates directly with the DeepAI API; DeepAI Code Desktop is not required and is never launched. No web tab opens at startup.
 
 ## Installation and Startup
 
-1. Select the local `dist/plugin-deep-0.7.56.vsix` file under **Extensions → … → Install from VSIX…**. Published builds are available on the [releases page](https://github.com/hajaraph/PluginDeep/releases).
+1. Select the local `dist/plugin-deep-0.7.56.vsix` file under **Extensions â†’ â€¦ â†’ Install from VSIXâ€¦**. Published builds are available on the [releases page](https://github.com/hajaraph/PluginDeep/releases).
 2. Open a trusted folder in a local Windows window, click **PluginDeep** in the activity bar, then **DeepAI direct**, and sign in (Google or Apple). Models are fetched automatically as soon as you are signed in.
 3. Open a trusted folder in a local Windows window and click **PluginDeep** in the activity bar.
 
@@ -35,7 +35,9 @@ The model picker shows vision and reasoning support, context and output limits, 
 
 ### Instructions, skills and MCP
 
-The plugin uses the DeepAI API directly. It selects the DSH profile for models marked `harness: "deepseek"` and for `deepseek-v4.1-flash` and `deepseek-v4.1-flash-fast`. Other models use Pi. The profile directories are `~/.deepai-code/userdata/deepai/dsh` and `~/.deepai-code/userdata/deepai/pi/deepai`.
+The plugin uses the DeepAI API directly. It selects the DSH profile for models marked `harness: "deepseek"` and for `deepseek-v4.1-flash` and `deepseek-v4.1-flash-fast`, including variants with a four-digit date suffix. Other models use Pi. The profile directories are `~/.deepai-code/userdata/deepai/dsh` and `~/.deepai-code/userdata/deepai/pi/deepai`.
+
+When DSH recognizes a French or English request for a project overview, it offers only `list_files`, `search`, `read_file` and available skills, even in Full access. Explicit requests for edits, commands or MCP use the usual permissions. If DSH detects the same result three times within the last 12 calls, it stops calling tools and asks the model to answer from the evidence collected. For short results and errors, the arguments must also match.
 
 The plugin reads `~/.agents/AGENTS.md` first, then the active profile's instructions, then project instructions from parent to child. Pi checks `AGENTS.override.md` before `AGENTS.md` in each directory. DSH starts at the repository root, or the workspace folder if there is no repository, and adds local instructions such as `AGENTS.local.md`. Both support `CLAUDE.md` as a fallback.
 
@@ -49,29 +51,29 @@ MCP servers come from `~/.agents/mcp.json` and the active profile's `mcp.json`. 
 
 - PluginDeep follows the VS Code or VSCodium language. A French interface activates French. Other languages use American English. Messages, files, and agent descriptions remain in their original language.
 - The animated dots indicate the task is in progress. In the dropdown list, a ring marks the active step. The panel respects the reduction of animations of the editor and the system.
-- The blue **■** button pauses the task and becomes **▶** to resume. DeepAI objectives use their native pause.
-- For an ordinary task, **■** interrupts the generation of the current turn. **▶** sends a short continuation instruction in the same thread, which can consume quota. Already performed actions and the draft are preserved.
+- The blue **â– ** button pauses the task and becomes **â–¶** to resume. DeepAI objectives use their native pause.
+- For an ordinary task, **â– ** interrupts the generation of the current turn. **â–¶** sends a short continuation instruction in the same thread, which can consume quota. Already performed actions and the draft are preserved.
 - Intermediate messages of the same task can be replayed while working. Once the response is finished, the panel groups them automatically with the steps. Click the counter to re-read them.
-- Change projects with the folder button. The clock and the title open the project conversations. Click the trash can, then **✓**, to delete the thread in DeepAI and its local differences permanently. **×** or **Esc** cancels the request. The trash can is disabled while working on the thread. The **+** button prepares a new thread.
+- Change projects with the folder button. The clock and the title open the project conversations. Click the trash can, then **âœ“**, to delete the thread in DeepAI and its local differences permanently. **Ã—** or **Esc** cancels the request. The trash can is disabled while working on the thread. The **+** button prepares a new thread.
 - Under your messages, click **Copy message** to copy the text and its mentions. **Modify from this message** returns to the previous restore point and puts the request back in the input box, with its mentions and image. This action removes the message and the following exchanges from the thread after confirmation. You can keep files or restore them if DeepAI allows and the opened files are saved. This action is unavailable during a task or with pending messages.
 - Choose the model, reflection, and permissions for the next message, even during a task. The panel **In progress** keeps the settings of the active task. The change applies when the next message is sent.
 - Type `@` then part of a path to choose a file or a folder of the open project. Folders come from the paths of the indexed files. Click a folder mention to find it in the explorer. The search covers the first 30,000 files returned by the editor. The panel excludes notably `.env` files, common secret keys, and Node dependencies.
 - A mention like `@rpc.js` becomes a Markdown link with an absolute path such as `D:/PluginDeep/rpc.js`. The label shows the file name and hovering reveals its Windows path. The plugin adds neither file content nor a read instruction. The model chooses which tools to use based on the thread permissions.
 - For a request with file mentions only, PluginDeep prepares the local review of the mentioned files. The starting copies remain local.
 - Type `/` to filter Skills and provider commands. `/skills` lists Skills, `/model` lists models, and `/think` lists the available reflection levels. The **+** button in the input area also gives access to files, Skills, and MCP.
-- Use **↑**, **↓**, **Enter**, or **Tab** to choose a suggestion and **Esc** to close. Check the draft before sending.
+- Use **â†‘**, **â†“**, **Enter**, or **Tab** to choose a suggestion and **Esc** to close. Check the draft before sending.
 - Select a skill to insert its name in the draft. Use the Desktop setting `showSkillsInSlashMenu` to control menu visibility.
 - Under each response, the summary groups the files modified by DeepAI. Counters use the DeepAI overview or, failing that, the available operations. Click a file to open it, or **View changes** to inspect the available differences in read-only mode.
-- In **PluginDeep · Modifications**, show code **side by side** or **inline**. The left button hides the file list. Arrows move through blocks and a click on a title folds the file. Unchanged lines absent from the patch are indicated by count. Unrecognized differences or those exceeding 3,500 lines or 600,000 characters remain viewable as plain text.
+- In **PluginDeep Â· Modifications**, show code **side by side** or **inline**. The left button hides the file list. Arrows move through blocks and a click on a title folds the file. Unchanged lines absent from the patch are indicated by count. Unrecognized differences or those exceeding 3,500 lines or 600,000 characters remain viewable as plain text.
 - Without Git, at each send, the panel keeps in memory a starting copy of the admissible source files and text files of the trusted project open in the editor (1,000 candidates, 512 KiB per file, 12 MiB in total). Only modifications signaled by DeepAI during thread monitoring are used to compute differences. The local workspace state preserves recent differences, which may contain code, within the limit of 200 entries and 2 MiB. Missing versions of old exchanges are not reconstructed.
 - **Cancel** asks for confirmation and applies only to the last response with a usable restore point or a full local comparison. The panel checks content before and after each text modification. Creations, deletions, renames, or touched files prevent canceling the batch. The result remains in the editors to save.
 - `/mcp` lists tools and resources from connected servers. Selecting a tool inserts its name into your draft.
-- The menu **+ → Join selection** and the command **Join selection to chat** add an excerpt, its file name, and line numbers. Remove it with the cross if needed. The text and the selection are sent to the chosen provider at send time.
+- The menu **+ â†’ Join selection** and the command **Join selection to chat** add an excerpt, its file name, and line numbers. Remove it with the cross if needed. The text and the selection are sent to the chosen provider at send time.
 - **Ctrl + V** joins a PNG, JPEG, WebP, or GIF image of at most 10 MiB. The plugin adds to the message a direct read instruction, visible on hover of the thumbnail and in Desktop. This instruction does not block the tools. The model must accept the images. Click the thumbnail before sending to remove it.
 - After sending, click the thumbnail in the message to enlarge it. Click again or press **Esc** to close. If DeepAI no longer finds the image, its name remains displayed.
 - **Enter** sends the message and **Shift + Enter** inserts a line. The square interrupts the current task.
-- During a task, **Enter** queues the message (**Queue**). **Ctrl + Enter** steers the active task (**Steer**) with its current settings. The trash can removes only the pending message. **… → Modify message** removes it from the queue and puts it back in the input box. It becomes a new message when you send it.
-- When queueing is disabled, **Enter** steers the active task directly. Pending messages keep their position. To re-enable the queue, open **+ → Enable queue**.
+- During a task, **Enter** queues the message (**Queue**). **Ctrl + Enter** steers the active task (**Steer**) with its current settings. The trash can removes only the pending message. **â€¦ â†’ Modify message** removes it from the queue and puts it back in the input box. It becomes a new message when you send it.
+- When queueing is disabled, **Enter** steers the active task directly. Pending messages keep their position. To re-enable the queue, open **+ â†’ Enable queue**.
 - DeepAI keeps the ordinary queue. If a message changes permissions, PluginDeep keeps that message and the following ones in memory until the end of the turn, in the open thread. After an interruption, resuming the queue is manual. Closing or reconnecting the panel can lose these local messages.
 - Markdown responses keep line breaks, task lists in read-only mode, quotes, and callouts like `> [!TIP]`. Large tables scroll horizontally. The button to the right of the model name copies the entire response in Markdown.
 - Links to titles navigate within the response. Project files recognized in the text and inline code display as your mentions, with their icon and name. Hovering reveals the full path. A click opens the file at the indicated line, for example line 42 for `./chat.js#L42`. HTTP and HTTPS URLs are clickable.
@@ -86,13 +88,13 @@ MCP servers come from `~/.agents/mcp.json` and the active profile's `mcp.json`. 
 
 The local CLI emits an authorization reserved for one hour for reading and steering conversations. The extension host uses it to open the local thread. Credentials remain out of the chat view. PluginDeep remembers the port and the credentials of the project and the thread, without storing a token or a copy of the conversation contents.
 
-**Online** indicates that the local server is connected. The provider account must also be active to generate a response. On a drop, use **... → Reconnect to local server**. The web client commands remain available on demand. The web link uses a one-time link valid for one minute. Do not share this link.
+**Online** indicates that the local server is connected. The provider account must also be active to generate a response. On a drop, use **... â†’ Reconnect to local server**. The web client commands remain available on demand. The web link uses a one-time link valid for one minute. Do not share this link.
 
 If Pi is unavailable, close the old local server instance and reopen the editor. PluginDeep uses the engine shipped with Desktop. After a failure, **Resume message** puts the last request back in the draft. Only a new send restarts the task.
 
 Saving a Markdown file in VS Code refreshes the skill catalog on the next request. Saving `mcp.json` resets MCP connections. Reload the VS Code window to pick up external configuration changes.
 
-**Disconnect the panel** closes its flow without stopping tasks or revoking other clients. Access is managed in **Settings → Connections** of DeepAI Code.
+**Disconnect the panel** closes its flow without stopping tasks or revoking other clients. Access is managed in **Settings â†’ Connections** of DeepAI Code.
 
 ## Releases and Building the VSIX
 
@@ -115,7 +117,7 @@ The `vscode:prepublish` hook checks types and builds the bundle before packaging
 3. Commit, then create and push the matching tag: `git tag v<version> && git push origin v<version>`.
 4. The workflow verifies that the tag matches exactly `version` in `package.json`, reruns `npm test`, builds the VSIX, and attaches it to the GitHub Release `v<version>`.
 
-The workflow can also be run manually from the **Actions** tab (*Release VSIX → Run workflow*): without "publish release", it just builds the VSIX as a downloadable artifact.
+The workflow can also be run manually from the **Actions** tab (*Release VSIX â†’ Run workflow*): without "publish release", it just builds the VSIX as a downloadable artifact.
 
 ## Compatibility and Tests
 
@@ -125,4 +127,4 @@ Run `npm test` at the root. The tests use no paid model.
 
 ---
 
-— Signature: DeepAI Code (coding assistant)
+â€” Signature: Demondra

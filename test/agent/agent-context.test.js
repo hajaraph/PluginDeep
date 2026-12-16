@@ -26,7 +26,7 @@ async function fixture(t) {
 
 test('le catalogue et les deux identifiants Flash sélectionnent le profil DSH', () => {
   assert.equal(profileForModel(normalizeModel({ id: 'custom', harness: 'deepseek' })), 'dsh')
-  for (const id of ['deepseek-v4.1-flash', 'deepseek-v4.1-flash-fast']) assert.equal(profileForModel({ id }), 'dsh')
+  for (const id of ['deepseek-v4.1-flash', 'deepseek-v4.1-flash-fast', 'deepseek-v4.1-flash-1017']) assert.equal(profileForModel({ id }), 'dsh')
   assert.equal(profileForModel({ id: 'deepseek-other' }), 'pi')
   assert.ok(profileDir('dsh').endsWith(join('deepai', 'dsh')))
   assert.ok(profileDir('pi').endsWith(join('deepai', 'pi', 'deepai')))

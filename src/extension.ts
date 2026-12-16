@@ -7,6 +7,7 @@ import type { ApiMessage, ImageAttachment, UpstreamModel } from './types.ts'
 import { markdownFileLink, renderMarkdown } from './shared/markdown.ts'
 import { projectFiles, fileReference, folderReference, resolveFolderMention, resolveMention, type FileReference } from './shared/composer.ts'
 import { getToolContext, TOOL_KIND, executeTool, resolveInside } from './agent/tools.ts'
+import { inspectionDefinitions, isProjectOverview, ToolProgress } from './agent/tool-turn.ts'
 import { contextTokens, tokenUsage, SUMMARY_PREFIX, piSessionsDir, parsePiSession, sessionHeader, newSessionId, piEntry, piUserEntry, piAssistantEntry, piToolResultEntry, titleFromContent, type PiEntry } from './agent/pi-history.ts'
 import { profileForModel, loadAgentsContext, loadSkills, skillCatalog, expandSkillMentions, skillTool, loadSkillBlock, type Profile, type SkillEntry } from './agent/agent-context.ts'
 import { formatSelection } from './shared/helpers.ts'
@@ -46,7 +47,6 @@ interface DirectSession {
   taskPaused: boolean
   steerText?: string
   abort?: AbortController
-  repeatCalls?: Map<string, number>
   turnId?: string
   piFile?: string
   piLastId?: string
@@ -849,7 +849,6 @@ export function activate(context: vscode.ExtensionContext): void {
     session.taskPaused = false
     const abortController = new AbortController()
     session.abort = abortController
-    session.repeatCalls = new Map()
     const historyStart = session.history.length
     const rowsStart = session.rows.length
     const turnId = randomBytes(16).toString('hex')
@@ -868,9 +867,13 @@ export function activate(context: vscode.ExtensionContext): void {
     let stepOrdinal = 0
     let finishThink
     const stepLimit = maxStepsSetting()
+    let toolCount = 0
+    let finishReason = ''
+    let repeatHint = ''
     try {
       const root = currentFolder()
       const profile = profileForModel(session.model)
+      let progress = new ToolProgress(profile)
       const skills = await sessionSkills(session, root, profile)
       const userText = await expandSkillMentions(skills, text, profile)
       if (session !== directSession) return
@@ -882,13 +885,22 @@ export function activate(context: vscode.ExtensionContext): void {
       await piEnsureSession(session, root)
       if (session.piFile) piAppendEntry(session, piUserEntry(session.piLastId, userText, apiImages, text))
       await maybeCompact(session)
-      const [catalog, localTools] = await Promise.all([
-        ensureMcpTools(root, profile),
-        root ? getToolContext() : { defs: [], guidance: '', files: new Map(), shell: undefined }
-      ])
-      const mcp = mcpTurn(catalog, text)
+      const localTools = root ? await getToolContext() : { defs: [], guidance: '' }
       const hasSkillTool = profile === 'dsh' && skills.some(skill => !skill.manual)
-      const apiMessages: ApiMessage[] = [{ role: 'system', content: await agentSystemPrompt(root, localTools.guidance, skills, profile) }, ...session.history]
+      const localDefs = [...localTools.defs, ...(hasSkillTool ? [skillTool] : [])]
+      const prepareTools = async (request: string) => {
+        const overview = Boolean(root && isProjectOverview(profile, request))
+        const entries = overview ? new Map<string, McpToolEntry>() : (await ensureMcpTools(root, profile)).entries
+        const mcp = mcpTurn({ entries }, request)
+        const guidance = overview
+          ? 'For this read-only overview, use list_files once, then inspect relevant files with read_file or search. Explain the structure and responsibilities in chat. Stop when you have enough evidence.'
+          : localTools.guidance
+        const system = await agentSystemPrompt(root, guidance, skills, profile)
+        return { defs: overview ? inspectionDefinitions(localDefs) : localDefs, entries, mcp, system }
+      }
+      let request = text
+      let turn = await prepareTools(request)
+      const apiMessages: ApiMessage[] = [{ role: 'system', content: turn.system }, ...session.history]
       if (apiImages.length) {
         const last = apiMessages[apiMessages.length - 1]
         apiMessages[apiMessages.length - 1] = {
@@ -897,7 +909,7 @@ export function activate(context: vscode.ExtensionContext): void {
         }
       }
       if (session !== directSession) return
-      for (let round = 0; stepLimit <= 0 || round < stepLimit; round++) {
+      while (true) {
         if (session.abort.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' })
         if (session.steerText) {
           const steer = session.steerText
@@ -908,6 +920,12 @@ export function activate(context: vscode.ExtensionContext): void {
             markdownHtml: renderMarkdown(steer, session.blocks, steerId, false), sentAt: Date.now()
           }
           const steerApi = await expandSkillMentions(skills, steer, profile)
+          request += '\n' + steer
+          turn = await prepareTools(request)
+          if (session !== directSession) return
+          progress = new ToolProgress(profile)
+          repeatHint = ''
+          if (!stepLimit || toolCount < stepLimit) finishReason = ''
           session.rows.push(steerRow)
           session.history.push({ role: 'user', content: steerApi, displayText: steer })
           apiMessages.push({ role: 'user', content: steerApi })
@@ -932,9 +950,13 @@ export function activate(context: vscode.ExtensionContext): void {
           emit: step => post({ activities: [step] })
         })
         finishThink = think.finish
+        const tools = finishReason ? [] : [...turn.defs, ...turn.mcp.defs]
+        apiMessages[0].content = finishReason
+          ? turn.system + '\n\n' + finishReason + ' Answer the current request now using the results already obtained. State any missing information. No further tools are available.'
+          : turn.system + repeatHint
+        repeatHint = ''
         const result = await client.chat({
-          model, effort, messages: apiMessages,
-          tools: [...localTools.defs, ...(hasSkillTool ? [skillTool] : []), ...mcp.defs], signal: session.abort.signal,
+          model, effort, messages: apiMessages, tools, signal: session.abort.signal,
           onReasoning: delta => think.preview(model.api === 'openai-responses' ? delta : undefined),
           onToolCall: () => think.finish(),
           onText: delta => {
@@ -950,6 +972,7 @@ export function activate(context: vscode.ExtensionContext): void {
           }
         })
         output = result.text || output
+        if (finishReason && !output.trim()) output = finishReason
         const usage = tokenUsage(result.usage || {})
         think.finish('completed', usage.reasoning)
         finishThink = undefined
@@ -965,9 +988,9 @@ export function activate(context: vscode.ExtensionContext): void {
         assistantRow.text = output
         assistantRow.markdownHtml = renderMarkdown(output, session.blocks, assistantId, false)
         assistantRow.streaming = false
-        const calls = (result.toolCalls || []).filter(call => call.name)
+        const calls = finishReason ? [] : (result.toolCalls || []).filter(call => call.name)
         if (!calls.length) {
-          if (!incomplete && apiImages.length && !session.imageRetried && deniedImage(output)) {
+          if (!finishReason && !incomplete && apiImages.length && !session.imageRetried && deniedImage(output)) {
             session.imageRetried = true
             assistantRow.text = ''
             assistantRow.markdownHtml = ''
@@ -995,30 +1018,6 @@ export function activate(context: vscode.ExtensionContext): void {
           type: 'function' as const,
           function: { name: call.name, arguments: call.arguments || '{}' }
         }))
-        // Garde-fou anti-tournant : le même appel d'outil répété 3 fois dans le tour courant
-        // recadre le modèle. On ne lui demande jamais d’arrêter la tâche, seulement de changer d’approche.
-        let repeated = 0
-        for (const call of calls) {
-          const key = call.name + '\u0000' + (call.arguments || '{}')
-          const hits = (session.repeatCalls ||= new Map())
-          const count = (hits.get(key) || 0) + 1
-          hits.set(key, count)
-          if (count >= 3) repeated++
-        }
-        if (repeated) {
-          // Rappel de la demande initiale : sans elle le modèle conclut qu’aucune tâche n’a été formulée.
-          const firstAsk = session.history.find((message: ApiMessage) =>
-            message.role === 'user' && typeof message.content === 'string' &&
-            message.content.trim() && !message.content.startsWith(SUMMARY_PREFIX))
-          const firstAskText = typeof firstAsk?.displayText === 'string' ? firstAsk.displayText :
-            typeof firstAsk?.content === 'string' ? firstAsk.content : ''
-          const original = firstAskText ? '\n' + t('Demande initiale de l’utilisateur :') + ' ' + firstAskText.trim().slice(0, 600) : ''
-          apiMessages.push({
-            role: 'user',
-            content: t('Tu as répété le même appel d’outil sans résultat nouveau. Change d’approche : ne répète pas cet appel, utilise un autre outil ou des paramètres différents (par exemple list_files avec un pattern, ou search), puis continue jusqu’à accomplir la demande initiale.') + original
-          })
-          session.repeatCalls = new Map()
-        }
         const assistantMessage: ApiMessage = { role: 'assistant', content: output, tool_calls: toolCalls }
         if (result.reasoning) assistantMessage.reasoning_content = result.reasoning
         apiMessages.push(assistantMessage)
@@ -1046,16 +1045,23 @@ export function activate(context: vscode.ExtensionContext): void {
           let content: string
           let status = 'completed'
           const extra: Partial<ToolActivity> = {}
+          const available = tools.some(tool => tool.function.name === call.name)
           if (abortController.signal.aborted) {
             content = 'Interrompu par l’utilisateur.'
             status = 'interrupted'
+          } else if (finishReason) {
+            content = finishReason
+            status = 'cancelled'
+          } else if (!available) {
+            content = t('Outil indisponible pour cette demande. Utilisez les outils proposés.')
+            status = 'failed'
           } else if (!await approveTool(session, call.name, args)) {
             content = 'Refusé par l’utilisateur.'
             status = 'cancelled'
           } else {
-            const remote = catalog.entries.get(call.name)
+            const remote = turn.entries.get(call.name)
             if (call.name === 'tool_search') {
-              content = mcp.search(args?.query)
+              content = turn.mcp.search(args?.query)
             } else if (hasSkillTool && call.name === 'skill') {
               const skill = skills.find(item => !item.manual && item.name === args?.name)
               content = await loadSkillBlock(skill, profile) || 'Erreur (skill) : skill indisponible.'
@@ -1085,25 +1091,17 @@ export function activate(context: vscode.ExtensionContext): void {
           const toolMessage: ApiMessage = { role: 'tool', tool_call_id: toolCalls[i].id, content }
           apiMessages.push(toolMessage)
           session.history.push(toolMessage)
+          if (!finishReason) {
+            toolCount++
+            if (stepLimit && toolCount >= stepLimit) {
+              finishReason = t('Limite d’étapes atteinte ({n}).').replace('{n}', String(stepLimit))
+            } else if (progress.repeated(call.name, available ? call.arguments : '', content, status !== 'completed')) {
+              if (profile === 'dsh') finishReason = t('Résultats répétés. Fin des appels d’outils.')
+              else repeatHint = '\n\nYou repeated a tool call. Use another approach to complete the current user request.'
+            }
+          }
         }
         post({ messages: [{ ...assistantRow }] })
-        if (stepLimit > 0 && round === stepLimit - 1) {
-          const note = t('Limite d’étapes atteinte ({n}).').replace('{n}', String(stepLimit))
-          const noteRow: MessageRow = {
-            id: randomBytes(16).toString('hex'), role: 'assistant', text: note,
-            markdownHtml: renderMarkdown(note, session.blocks, turnId + 'note', false),
-            model: session.model.name || session.model.id, runId: turnId, sentAt: Date.now()
-          }
-          session.rows.push(noteRow)
-          session.history.push({ role: 'assistant', content: note })
-          if (session.piFile) {
-            piAppendEntry(session, piAssistantEntry(session.piLastId, {
-              text: note, toolCalls: [], modelId: session.model.id, api: session.model.api,
-              thinkingLevel: session.effortId, stopReason: 'stop'
-            }))
-          }
-          post({ messages: [noteRow] })
-        }
       }
     } catch (error) {
       if (session !== directSession) return
