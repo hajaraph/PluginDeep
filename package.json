@@ -18,7 +18,7 @@
     "url": "https://github.com/hajaraph/PluginDeep"
   },
   "scripts": {
-    "test": "tsx --test test",
+    "test": "tsx --test",
     "typecheck": "tsc --noEmit",
     "compile": "npm run typecheck && node scripts/build.js",
     "vscode:prepublish": "npm run compile",

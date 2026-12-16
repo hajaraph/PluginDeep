@@ -46,7 +46,7 @@ test('chemins hors projet et fichiers protégés sont refusés', async t => {
   const root = await fixture(t)
   assert.match(await executeTool('read_file', { path: '../secret' }, root), /hors du projet/)
   assert.match(await executeTool('read_file', { path: '.env' }, root), /Fichier protégé/)
-  assert.throws(() => resolveInside(root, 'C:/Windows/system.ini'), /hors du projet/)
+  assert.throws(() => resolveInside(root, join(root, '..', 'outside.txt')), /hors du projet/)
 })
 
 test('read_file lit un SKILL.md ou AGENTS.md hors projet (skills, packages, mcp.json)', async t => {
