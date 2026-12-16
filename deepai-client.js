@@ -6,7 +6,10 @@ const { modelUrl } = require('./deepai-auth')
 
 const execFileAsync = promisify(execFile)
 
-const LANE_VERSION = '8'
+// Lane de facturation alignée sur le Desktop 0.3.59 (X-DeepAI-Code-Theos: 10).
+// Les lanes plus anciennes finissent par être refusées en 426 ; probeLane essaie
+// les lanes supérieures (8→14) puis redescend si besoin.
+const LANE_VERSION = '10'
 const APP_VERSION = '0.3.52'
 const CHECK_IN_MIN_INTERVAL_MS = 30000
 const CHECK_IN_REFUSED_LOCK_MS = 6 * 60 * 60 * 1000

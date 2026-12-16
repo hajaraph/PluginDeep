@@ -1,0 +1,359 @@
+n match?.[1] && UUID.test(match[1]) ? match[1].toLowerCase() : null;
+}
+function parseLinuxMachineId(file) {
+	const id = file.trim().toLowerCase();
+	return /^[0-9a-f]{32}$/.test(id) && !/^0+$/.test(id) ? id : null;
+}
+function hashMachineId(raw) {
+	return NodeCrypto.createHash("sha256").update(raw).digest("hex");
+}
+let startFailureReported = false;
+const attempts = {};
+const codeOf = (error) => {
+	const code = error?.code;
+	return typeof code === "string" && /^[A-Z][A-Z0-9_]{1,39}$/.test(code) ? code : "other";
+};
+const outcome = (text) => UUID.test(text) ? "refused_uuid" : text.trim() ? "no_id" : "empty";
+function run(file, args) {
+	return new Promise((resolve) => {
+		try {
+			NodeChildProcess.execFile(file, args, {
+				encoding: "utf8",
+				timeout: 1e4,
+				windowsHide: true
+			}, (error, stdout) => {
+				attempts[file] = !error ? outcome(stdout) : error.killed ? "timeout" : typeof error.code === "number" ? `exit_${error.code}` : `spawn_${codeOf(error)}`;
+				resolve(error ? "" : stdout);
+			});
+		} catch (error) {
+			attempts[file] = `spawn_${codeOf(error)}`;
+			if (!startFailureReported) {
+				startFailureReported = true;
+				const code = error?.code;
+				reportError(/* @__PURE__ */ new Error("Machine id command could not start."), {
+					operation: "deepai.machine_id",
+					tags: {
+						source: file,
+						code: typeof code === "string" && /^E[A-Z0-9_]{2,31}$/.test(code) ? code : void 0
+					}
+				});
+			}
+			resolve("");
+		}
+	});
+}
+async function detect() {
+	if (NodeProcess.platform === "darwin") return parseIOPlatformUUID(await run("ioreg", [
+		"-rd1",
+		"-c",
+		"IOPlatformExpertDevice"
+	]));
+	if (NodeProcess.platform === "win32") return parseSmbiosUUID(await run("powershell", [
+		"-NoProfile",
+		"-NonInteractive",
+		"-Command",
+		"(Get-CimInstance Win32_ComputerSystemProduct).UUID"
+	])) ?? parseMachineGuid(await run("reg", [
+		"query",
+		"HKLM\\SOFTWARE\\Microsoft\\Cryptography",
+		"/v",
+		"MachineGuid"
+	]));
+	if (NodeProcess.platform === "linux") for (const path of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
+		const key = path.includes("dbus") ? "file_dbus" : "file_etc";
+		const text = await NodeFSP.readFile(path, "utf8").catch((error) => {
+			attempts[key] = `read_${codeOf(error)}`;
+			return "";
+		});
+		const id = parseLinuxMachineId(text);
+		if (id !== null) return id;
+		attempts[key] ??= outcome(text);
+	}
+	return null;
+}
+let pending;
+/** The machine id digest, computed once per process; null when none is readable. */
+function deepAIMachineId() {
+	pending ??= detect().then((raw) => {
+		if (raw !== null) return hashMachineId(raw);
+		reportError(/* @__PURE__ */ new Error("No machine id could be read."), {
+			operation: "deepai.machine_id_missing",
+			tags: attempts
+		});
+		return null;
+	});
+	return pending;
+}
+async function deepAIMachineHeaders() {
+	const id = await deepAIMachineId();
+	return id === null ? {} : { [DEEPAI_MACHINE_HEADER]: id };
+}
+/** DeepAI's public wire formats; provider runtimes remain outside this boundary. */
+const DEEPAI_API_ORIGIN = resolveProductionDeepAIApiOrigin(NodeProcess.env.T3CODE_DEEPAI_API2);
+const DEEPAI_MODEL_BASE = `${DEEPAI_API_ORIGIN}/deepai_code`;
+const fetchDeepAI = makeDeepAIFetch({ strictTls: true });
+const DEEPAI_INSTANCE_ID = NodeCrypto.randomBytes(16).toString("hex");
+/**
+* NOTICE: These headers and the check-in below are how the DeepAI Code app
+* identifies itself to the DeepAI Code service, which is for this app only.
+* DeepAI's Terms of Service, section 4
+* (https://deepai.org/terms-of-service/terms-of-service), do not allow
+* developing or using other applications that interact with the service without
+* DeepAI's written consent, or working around the measures that limit access to
+* it. Copying them into another client is not permitted.
+*/
+const DEEPAI_LANE_HEADERS = {
+	"X-DeepAI-Code-Theos": "10",
+	"X-DeepAI-Code-Instance": DEEPAI_INSTANCE_ID
+};
+const DEEPAI_CHECK_IN_HEADER = "X-DeepAI-Code-Check-In";
+const DEEPAI_BEACON_HEADER = "X-DeepAI-Code-Beacon";
+/** The check-in a /theos answer carries (on a refusal too), or null when it carries none. */
+function readDeepAICheckIn(payload) {
+	const value = payload?.check_in;
+	return typeof value?.nonce === "string" && /^[0-9a-f]{32}$/.test(value.nonce) && typeof value.seconds === "number" && value.seconds > 0 ? {
+		nonce: value.nonce,
+		seconds: value.seconds
+	} : null;
+}
+/** What the app says about itself on each check-in; unknown facts are left out. */
+function deepAIBeacon(input) {
+	return [
+		`v=${version$2}`,
+		`up=${Math.floor(NodeProcess.uptime())}`,
+		...input.piActive === null ? [] : [`pi=${input.piActive ? 1 : 0}`],
+		...input.focused === null ? [] : [`focus=${input.focused ? 1 : 0}`]
+	].join(";");
+}
+const DEEPAI_SPONSORED_USER_AGENT = "DeepAI-Code";
+const deepAIAccountId = (apiKey) => NodeCrypto.createHash("sha256").update(apiKey).digest("hex");
+/** What the proof of a check-in names: the nonce it presents, and who presents it. */
+const deepAICheckInProofRequest = (input) => ({
+	n: input.nonce ?? "",
+	a: deepAIAccountId(input.apiKey),
+	m: input.machine ?? "",
+	i: DEEPAI_INSTANCE_ID,
+	v: version$2
+});
+/** What the tag of a model call names: the nonce of the last check-in and the body sent. */
+const deepAICallProofRequest = (nonce, body) => ({
+	n: nonce,
+	b: NodeCrypto.createHash("sha256").update(body).digest("hex")
+});
+var DeepAIHttpStatusError = class extends Error {
+	status;
+	/** The JSON the refusal carried, when it carried any. */
+	body;
+	constructor(status, body) {
+		super("DeepAI request failed.");
+		this.name = "DeepAIHttpStatusError";
+		this.status = status;
+		this.body = body;
+	}
+};
+/**
+* A failure as a short code for an error body or a report tag: the status of a refused
+* request, else the first Node-style `code` down the cause chain, else the innermost
+* error name. Never the message, which can carry addresses, proxies and paths.
+*/
+function deepAIFailureCode(error) {
+	const safe = (value) => typeof value === "string" && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(value);
+	let name = "unknown";
+	for (let depth = 0; depth < 5 && typeof error === "object" && error !== null; depth++) {
+		if (error instanceof DeepAIHttpStatusError) return `http_${error.status}`;
+		const { code, name: own, cause } = error;
+		if (safe(code)) return code;
+		if (safe(own)) name = own;
+		error = cause;
+	}
+	return name;
+}
+/** Only known account refusal identifiers belong in telemetry, never response text. */
+function deepAIAccountRejectionCode(error) {
+	const allowed = /* @__PURE__ */ new Set([
+		"auth_required",
+		"check_in_refused",
+		"machine_required",
+		"social_login_required",
+		"email_unverified",
+		"machine_bound",
+		"network_bound",
+		"theos_exhausted",
+		"theos_insufficient",
+		"pro_required",
+		"rate_limit_exceeded"
+	]);
+	for (let depth = 0; depth < 5 && typeof error === "object" && error !== null; depth++) {
+		if (error instanceof DeepAIHttpStatusError) {
+			const body = error.body;
+			if (typeof body !== "object" || body === null || !("error" in body)) return;
+			const refusal = body.error;
+			if (typeof refusal !== "object" || refusal === null || !("code" in refusal)) return;
+			return typeof refusal.code === "string" && allowed.has(refusal.code) ? refusal.code : void 0;
+		}
+		error = "cause" in error ? error.cause : void 0;
+	}
+}
+/**
+* The country block answers 401 with one plain sentence. As an error body it reaches the
+* chat like a refusal of the server's own, which shows its message as written.
+*/
+async function deepAIPlainRefusal(response) {
+	if (response.status !== 401 || !response.headers.get("content-type")?.startsWith("text/plain")) return void 0;
+	return { error: {
+		message: (await response.text().catch(() => "")).trim(),
+		code: "not_available"
+	} };
+}
+async function requestDeepAIJson(path, apiKey, signal, body, headers, onHeaders) {
+	const sent = body === void 0 ? void 0 : JSON.stringify(body);
+	const url = path === "/gravity-display-proxy" || path === "/get_usage_summary" || path === "/privacy-preferences/get" ? `${DEEPAI_API_ORIGIN}${path}` : `${DEEPAI_MODEL_BASE}${path}`;
+	const response = await fetchDeepAI(url, {
+		method: body === void 0 ? "GET" : "POST",
+		headers: {
+			"Content-Type": "application/json",
+			...DEEPAI_LANE_HEADERS,
+			...await deepAIMachineHeaders(),
+			...path === "/gravity-display-proxy" ? { "User-Agent": DEEPAI_SPONSORED_USER_AGENT } : {},
+			...apiKey ? { "Api-Key": apiKey } : {},
+			...typeof headers === "function" ? await headers(sent ?? "") : headers
+		},
+		...sent === void 0 ? {} : { body: sent },
+		redirect: "error",
+		signal
+	});
+	onHeaders?.();
+	if (!response.ok) throw new DeepAIHttpStatusError(response.status, await deepAIPlainRefusal(response) ?? await response.json().catch(() => void 0));
+	if (path === "/session_turn" && (response.status === 202 || response.status === 204)) return void 0;
+	return response.json();
+}
+async function uploadDeepAIHistoryAttachment(apiKey, input, signal) {
+	const body = new FormData();
+	body.append("file", new Blob([new Uint8Array(input.data)], { type: input.mimeType }), input.name);
+	const response = await fetchDeepAI(`${DEEPAI_API_ORIGIN}/chat_attachments/upload`, {
+		method: "POST",
+		body,
+		redirect: "error",
+		headers: {
+			...DEEPAI_LANE_HEADERS,
+			"Api-Key": apiKey
+		},
+		signal
+	});
+	if (!response.ok) throw new Error("Attachment upload failed.");
+	return (await response.json()).attachment;
+}
+async function downloadDeepAIHistoryAttachment(apiKey, ref, signal) {
+	if (!/^[a-zA-Z0-9_-]{1,100}$/.test(ref.uuid) || !/^[a-f0-9]{64}$/.test(ref.sha256)) throw new Error("Invalid image reference.");
+	const metadata = await fetchDeepAI(`${DEEPAI_API_ORIGIN}/chat_attachments/get?uuid=${encodeURIComponent(ref.uuid)}`, {
+		headers: { "Api-Key": apiKey },
+		redirect: "error",
+		signal
+	});
+	if (!metadata.ok) throw new Error("Image unavailable for this account.");
+	const data = await metadata.json();
+	if (typeof data?.attachment?.download_url !== "string") throw new Error("Invalid image metadata.");
+	const url = new URL(data.attachment.download_url);
+	if (!(url.origin === DEEPAI_API_ORIGIN || url.origin === "https://deepai.org" || isProductionDeepAIApiOrigin(DEEPAI_API_ORIGIN) && isProductionDeepAIApiOrigin(url.origin)) || url.username || url.password || url.pathname !== "/chat_attachments/download" || url.searchParams.get("uuid") !== ref.uuid) throw new Error("Invalid image download URL.");
+	const response = await fetchDeepAI(url.href, {
+		redirect: "error",
+		signal
+	});
+	const limit = 20971520;
+	if (!response.ok || !response.body || Number(response.headers.get("content-length")) > limit) throw new Error("Image download failed.");
+	const reader = response.body.getReader(), chunks = [];
+	let size = 0;
+	try {
+		for (;;) {
+			const next = await reader.read();
+			if (next.done) break;
+			size += next.value.length;
+			if (size > limit) throw new Error("Image exceeds history size limit.");
+			chunks.push(next.value);
+		}
+	} finally {
+		await reader.cancel();
+	}
+	const bytes = Buffer.concat(chunks);
+	if (NodeCrypto.createHash("sha256").update(bytes).digest("hex") !== ref.sha256) throw new Error("History image integrity check failed.");
+	return bytes;
+}
+const THEOS_AMOUNT = /^\d+(?:\.\d+)?$/;
+function isTheosAmount(value) {
+	return typeof value === "string" && THEOS_AMOUNT.test(value) && Number.isFinite(Number(value));
+}
+const credentialAccountId = (credentials) => credentials.host ? `host-account:${credentials.host.accountId}` : credentials.stableAccountId && credentials.historyAccountId === deepAIAccountId(`deepai-account:${credentials.stableAccountId}`) ? credentials.historyAccountId : deepAIAccountId(credentials.apiKey);
+/** The lane version this build bills under. */
+const DEEPAI_LANE_VERSION = Number(DEEPAI_LANE_HEADERS["X-DeepAI-Code-Theos"]);
+/** Whether a catalog came from a server on this build's lane version (per-request prices) or an older one. */
+function isDeepAICatalogCurrent(catalog) {
+	return catalog.some((entry) => entry.theosPerRequest !== void 0);
+}
+const BUNDLED_DEEPAI_MODELS = [{
+	id: "glm-5.3-flash",
+	name: "GLM 5.3 Flash",
+	reasoning: true,
+	input: ["text", "image"],
+	contextWindow: 1048576,
+	maxTokens: 131072
+}];
+function isValidCompactionPolicy(value) {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+	const p = value;
+	const positiveInt = (v) => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
+	return positiveInt(p.triggerTokens) && positiveInt(p.keepRecentTokens) && positiveInt(p.summaryMaxTokens) && positiveInt(p.toolMaxBytes) && positiveInt(p.maxBodyBytes) && positiveInt(p.coldIdleSeconds) && typeof p.bytesPerToken === "number" && Number.isFinite(p.bytesPerToken) && p.bytesPerToken > 0;
+}
+function decodeDeepAIModels(value) {
+	const list = value?.models;
+	if (!Array.isArray(list) || list.length === 0 || list.length > 100) throw new Error("Invalid DeepAI model catalog.");
+	const ids = /* @__PURE__ */ new Set();
+	const available = list.map((item) => {
+		const m = item;
+		if (!m || typeof m.id !== "string" || !/^[a-zA-Z0-9_.-]{1,128}$/.test(m.id) || ids.has(m.id) || typeof m.name !== "string" || !m.name.trim() || m.name.length > 100 || typeof m.reasoning !== "boolean" || !Array.isArray(m.input) || !m.input.includes("text") || m.input.some((x) => x !== "text" && x !== "image") || !Number.isSafeInteger(m.contextWindow) || !Number.isSafeInteger(m.maxTokens) || m.contextWindow <= 0 || m.maxTokens <= 0 || m.maxTokens > m.contextWindow || m.premier !== void 0 && typeof m.premier !== "boolean" || m.api !== void 0 && m.api !== "openai-responses" || m.compaction !== void 0 && !isValidCompactionPolicy(m.compaction) || m.theosPerRequest !== void 0 && !isTheosAmount(m.theosPerRequest) || m.theosPerSecond !== void 0 && (!m.theosPerSecond || typeof m.theosPerSecond !== "object" || Array.isArray(m.theosPerSecond) || Object.entries(m.theosPerSecond).some(([level, rate]) => ![
+			"none",
+			"low",
+			"medium",
+			"high"
+		].includes(level) || !isTheosAmount(rate)))) throw new Error("Invalid DeepAI model catalog.");
+		ids.add(m.id);
+		return {
+			id: m.id,
+			name: m.id === "deepseek-v4.1-flash" && m.name === "DeepSeek V4.1 Flash" ? "DeepSeek V4.1 Flash 1017" : m.name,
+			reasoning: m.reasoning,
+			input: m.input,
+			contextWindow: m.contextWindow,
+			maxTokens: m.maxTokens,
+			...m.premier === void 0 ? {} : { premier: m.premier },
+			...m.api ? { api: m.api } : {},
+			...m.harness === "deepseek" && !m.api ? { harness: m.harness } : {},
+			...m.compaction ? { compaction: { ...m.compaction } } : {},
+			...m.theosPerRequest === void 0 ? {} : { theosPerRequest: m.theosPerRequest },
+			...m.theosPerSecond ? { theosPerSecond: { ...m.theosPerSecond } } : {}
+		};
+	}).filter((model) => model.id !== "gpt-oss-120b");
+	if (available.length === 0) throw new Error("Invalid DeepAI model catalog.");
+	return available;
+}
+function deepAISignInUrl(state, port, challenge) {
+	const origin = isProductionDeepAIApiOrigin(DEEPAI_API_ORIGIN) ? PRODUCTION_DEEPAI_API_ORIGIN : DEEPAI_API_ORIGIN;
+	const url = new URL("/deepai_code/desktop_auth/", origin);
+	url.search = new URLSearchParams({
+		state,
+		port: String(port)
+	}).toString();
+	if (challenge) {
+		url.searchParams.set("code_challenge", challenge);
+		url.searchParams.set("code_challenge_method", "S256");
+	}
+	return url.href;
+}
+async function exchangeDeepAICode(code, signal, request = fetchDeepAI, verifier) {
+	const response = await requestSignInExchange(code, signal, request, verifier, `${DEEPAI_MODEL_BASE}/desktop_auth/exchange/`, version$2);
+	if (!response.ok) throw new DeepAISignInError(response.status === 400 || response.status === 401 ? "This sign-in link expired or was already used. Start sign-in again in the app." : response.status === 429 ? "Too many sign-in attempts. Wait a moment, then start sign-in again." : "DeepAI could not finish signing in right now. Please try again shortly.");
+	const d = await response.json().catch(() => {
+		throw new DeepAISignInError("DeepAI returned an invalid sign-in response. Please start sign-in again.");
+	});
+	if (!d || typeof d.api_key !== "string" || !d.api_key || /[\r\n]/.test(d.api_key)) throw new DeepAISignInError("Invalid DeepAI sign-in response. Please start sign-in again.");
+	if (d.account_id !== void 0 && (typeof d.account_id !== "string" || !/^[1-9][0-9]{0,19}$/.test(d.account_id))) throw new DeepAISignInError("Invalid DeepAI account identity. Please start sign-in again.");
+	if (d.legacy_account_ids !== void 0 && (d.account_id === void 0 || !Array.isArray(d.legacy_account_ids) || d.legacy_account_ids.some((id) => typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id)) || !d.legacy_account_ids.includes(deepAIAccountId(d.api_key)))) throw new DeepAISignInError("Invalid DeepAI account identity. Please start sign-in again.");
+	if (d.connect_token !== void 0 && (typeof d.connect_token !== "string" || !/^dc_[A-Za-z0-9_-]{43}$/.test(d.connect_token) || typeof d.connect_expires_at !== "string" || !Number.isFinite(Date.parse(d.connect_expires_at)))) throw new DeepAISignInError("Invalid a

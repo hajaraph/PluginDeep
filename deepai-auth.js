@@ -1,5 +1,5 @@
 const http = require('node:http')
-const { randomBytes, timingSafeEqual } = require('node:crypto')
+const { createHash, randomBytes, timingSafeEqual } = require('node:crypto')
 
 const ORIGIN = 'https://api.deepai.org'
 const MODEL_BASE = '/deepai_code'
@@ -45,8 +45,14 @@ function parseAccount(raw) {
   }
 }
 
+function codeChallenge(verifier) {
+  return createHash('sha256').update(verifier, 'ascii').digest('base64url')
+}
+
 async function exchangeCode(code, options = {}) {
   const fetchImpl = options.fetch || fetch
+  const verifier = typeof options.codeVerifier === 'string' && options.codeVerifier ? options.codeVerifier : undefined
+  const body = verifier ? { code, code_verifier: verifier } : { code }
   const response = await fetchImpl(modelUrl(PATH_EXCHANGE, options.env), {
     method: 'POST',
     headers: {
@@ -56,7 +62,7 @@ async function exchangeCode(code, options = {}) {
       'Accept-Language': '*',
       'Sec-Fetch-Mode': 'cors'
     },
-    body: JSON.stringify({ code }),
+    body: JSON.stringify(body),
     redirect: 'error',
     signal: options.signal
   })
@@ -83,6 +89,8 @@ async function exchangeCode(code, options = {}) {
 
 function startDeepAISignIn(options = {}) {
   const state = randomBytes(32).toString('hex')
+  const verifier = randomBytes(32).toString('base64url')
+  const challenge = codeChallenge(verifier)
   const timeoutMs = options.timeoutMs ?? LOGIN_TTL_MS
   let server
   let finished = false
@@ -119,7 +127,7 @@ function startDeepAISignIn(options = {}) {
         response.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Callback de connexion invalide.')
         return
       }
-      exchangeCode(code, options)
+      exchangeCode(code, { ...options, codeVerifier: verifier })
         .then(account => {
           response
             .writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
@@ -137,7 +145,11 @@ function startDeepAISignIn(options = {}) {
     server.listen(0, '127.0.0.1', () => {
       const address = server.address()
       if (address && typeof address === 'object') {
-        resolve(`${modelUrl(PATH_SIGN_IN, options.env)}?state=${state}&port=${address.port}`)
+        const params = new URLSearchParams({
+          state, port: String(address.port),
+          code_challenge: challenge, code_challenge_method: 'S256'
+        })
+        resolve(`${modelUrl(PATH_SIGN_IN, options.env)}?${params}`)
       } else reject(new Error('Port de retour DeepAI indisponible.'))
     })
   })
@@ -161,6 +173,7 @@ module.exports = {
   LOGIN_TTL_MS,
   PATH_EXCHANGE,
   PATH_SIGN_IN,
+  codeChallenge,
   exchangeCode,
   modelUrl,
   parseAccount,

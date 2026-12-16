@@ -1,0 +1,313 @@
+ntId === void 0 ? [] : [syncRequests.signal],
+					AbortSignal.timeout(3e4)
+				]), body, headers, path === "/theos" ? () => theosStep = "body" : void 0);
+			} catch (error) {
+				if (current === account && isConnect && error instanceof DeepAIHttpStatusError && (error.status === 401 || error.status === 403 && typeof error.body === "object" && error.body !== null && "code" in error.body && error.body.code === "device_revoked")) connectAuthorizationRejected = true;
+				if (current === account && checkInSentAt !== void 0 && error instanceof DeepAIHttpStatusError) {
+					retryCheckInAt = -Infinity;
+					noteCheckIn(error.body, checkInSentAt, proved);
+					allowanceStale = true;
+					const previousRecovery = accountRecovery;
+					accountRecovery = deepAIAccountRecovery(error);
+					accountRefusal = accountRecovery && accountRecovery !== "unavailable" && !readDeepAICheckIn(error.body) ? error : void 0;
+					const wasConfirmed = signInRefusalConfirmed;
+					if (accountRecovery === "sign_in") noteSignInRefusal();
+					if (accountRecovery === "sign_in" && (previousRecovery !== "sign_in" || wasConfirmed !== signInRefusalConfirmed)) run(notify);
+				}
+				throw error;
+			}
+			if (current !== account || expectedAccountId !== void 0 && !syncEnabled && path !== "/sessions/delete") throw new Error("DeepAI account changed or sync disabled.");
+			if (checkInSentAt !== void 0) {
+				const recoveredFromSignIn = accountRecovery === "sign_in";
+				noteCheckIn(result, checkInSentAt, proved);
+				checkInFailureReported = false;
+				accountRecovery = void 0;
+				accountRefusal = void 0;
+				forgetSignInRefusal();
+				if (recoveredFromSignIn) run(notify);
+			}
+			return result;
+		},
+		catch: (cause) => new DeepAIAccountError({
+			operation: "account request",
+			cause
+		})
+	});
+	const noteCheckIn = (payload, sentAt, proved) => {
+		const next = readDeepAICheckIn(payload);
+		if (next) {
+			checkIn = next;
+			checkInUnproved = !proved;
+			lastCheckInAt = sentAt;
+			lastCheckInWallAt = clock.currentTimeMillisUnsafe();
+		} else if (typeof payload === "object" && payload !== null && "enabled" in payload && typeof payload.enabled === "boolean" && (payload.enabled === false || !("lane_version" in payload) || typeof payload.lane_version === "number" && payload.lane_version < DEEPAI_LANE_VERSION)) lastLegacyCheckInAt = sentAt;
+	};
+	const checkInHeaders = async (apiKey) => {
+		const presented = checkIn;
+		const piActive = lastRelayAt !== null && checkInNow() - lastRelayAt < (presented?.seconds ?? 600) * 1e3;
+		theosStep = "machine_id";
+		const machine = (await deepAIMachineHeaders())[DEEPAI_MACHINE_HEADER];
+		theosStep = "proof";
+		const proof = await laneProof.ask(deepAICheckInProofRequest({
+			nonce: presented?.nonce ?? null,
+			apiKey,
+			machine
+		}));
+		theosStep = "request";
+		return {
+			...presented ? { [DEEPAI_CHECK_IN_HEADER]: presented.nonce } : {},
+			[DEEPAI_BEACON_HEADER]: deepAIBeacon({
+				focused: lastFocused,
+				piActive
+			}),
+			...proofHeader(proof)
+		};
+	};
+	const api = (path, body) => accountRequest(path, body);
+	const apiForAccount = (expectedAccountId, path, body) => accountRequest(path, body, expectedAccountId);
+	const downloadHistoryAttachment = (expectedAccountId, ref) => tryPromise({
+		try: async (signal) => {
+			const account = current;
+			if (!account || account.host || credentialAccountId(account) !== expectedAccountId) throw new Error("Account changed.");
+			const bytes = await downloadDeepAIHistoryAttachment(account.apiKey, ref, AbortSignal.any([
+				signal,
+				requests.signal,
+				AbortSignal.timeout(45e3)
+			]));
+			if (current !== account) throw new Error("Account changed.");
+			return bytes;
+		},
+		catch: (cause) => new DeepAIAccountError({
+			operation: "history image download",
+			cause
+		})
+	});
+	const uploadHistoryAttachmentForAccount = (expectedAccountId, input) => tryPromise({
+		try: async (signal) => {
+			const account = current;
+			if (!account || !syncEnabled || credentialAccountId(account) !== expectedAccountId) throw new Error("Cloud sync is disabled or account changed.");
+			const result = await uploadDeepAIHistoryAttachment(account.apiKey, input, AbortSignal.any([
+				signal,
+				requests.signal,
+				syncRequests.signal,
+				AbortSignal.timeout(3e4)
+			]));
+			if (current !== account || !syncEnabled || !result || typeof result !== "object" || !("uuid" in result) || typeof result.uuid !== "string" || !/^[a-zA-Z0-9_-]{1,100}$/.test(result.uuid)) throw new Error("Invalid attachment response.");
+			return { uuid: result.uuid };
+		},
+		catch: (cause) => new DeepAIAccountError({
+			operation: "attachment upload",
+			cause
+		})
+	});
+	const syncState = map$7(accountId, (id) => ({
+		accountId: id,
+		enabled: syncEnabled
+	}));
+	let catalogFailureReported = false;
+	let catalogSaveFailureReported = false;
+	const refreshModels = suspend(() => {
+		let requestedAccount = null;
+		let step = "privacy";
+		return tryPromise({
+			try: async (signal) => {
+				const account = current;
+				requestedAccount = account;
+				if (!account) return catalog;
+				await privacy.refresh();
+				step = "machine_id";
+				await deepAIMachineId();
+				step = "request";
+				const models = decodeDeepAIModels(await requestDeepAIJson("/models", account.apiKey, AbortSignal.any([signal, AbortSignal.timeout(3e4)]), void 0, void 0, () => step = "body"));
+				if (current !== account) return catalog;
+				if (accountRecovery === "sign_in") {
+					accountRecovery = void 0;
+					accountRefusal = void 0;
+					forgetSignInRefusal();
+					run(notify);
+				}
+				const assigned = deepSeekModelIds(catalog).join();
+				catalog = models;
+				if (deepSeekModelIds(models).join() !== assigned) run(notify);
+				catalogAccountId = credentialAccountId(account);
+				const encoded = encodeSavedCatalog({
+					accountId: catalogAccountId,
+					models
+				});
+				if (encoded !== savedCatalogText) {
+					const previous = savedCatalogText;
+					savedCatalogText = encoded;
+					await run(secrets.set("deepai-model-catalog", new TextEncoder().encode(encoded)).pipe(catch_((error) => sync$1(() => {
+						savedCatalogText = previous;
+						if (catalogSaveFailureReported) return;
+						catalogSaveFailureReported = true;
+						const system = "cause" in error ? error.cause : void 0;
+						reportError(error, {
+							operation: "deepai.models_save",
+							tags: {
+								code: /^[A-Z][A-Z0-9_]{1,39}$/.exec(system?.reason?.cause?.code ?? "")?.[0],
+								syscall: /^[a-z]{2,16}$/.exec(system?.reason?.syscall ?? "")?.[0]
+							}
+						});
+					}))), { signal });
+				}
+				return models;
+			},
+			catch: (cause) => {
+				if (requestedAccount && current === requestedAccount && deepAIAccountRecovery(cause) === "sign_in") {
+					const previousRecovery = accountRecovery;
+					const wasConfirmed = signInRefusalConfirmed;
+					accountRecovery = "sign_in";
+					noteSignInRefusal();
+					if (signInRefusalConfirmed) accountRefusal = cause;
+					if (previousRecovery !== "sign_in" || wasConfirmed !== signInRefusalConfirmed) run(notify);
+				}
+				if (!catalogFailureReported) {
+					catalogFailureReported = true;
+					reportError(cause, {
+						operation: "deepai.models",
+						tags: {
+							...deepAIAccountDiagnosticTags(cause),
+							step
+						}
+					});
+				}
+				return new DeepAIAccountError({
+					operation: "model catalog",
+					cause
+				});
+			}
+		}).pipe(orElseSucceed(() => catalog));
+	});
+	function noteSignInRefusal() {
+		const now = checkInNow();
+		if (signInRefusedAt === void 0) {
+			signInRefusedAt = now;
+			run(sleep("10 seconds").pipe(andThen(refreshModels), forkIn(scope)));
+		} else if (now - signInRefusedAt >= 8e3) signInRefusalConfirmed = true;
+	}
+	const accountSnapshot = () => ({
+		analyticsEnabled: privacy.enabled,
+		signedIn: current !== null,
+		...current ? { accountId: credentialAccountId(current) } : {},
+		username: current?.username ?? "",
+		isPro: current?.isPro ?? false,
+		...lastPlan ? { plan: lastPlan } : {},
+		cloudSyncEnabled: syncEnabled,
+		allowance: lastAllowance,
+		allowanceStale,
+		...accountRecovery ? { accountRecovery } : {}
+	});
+	let allowanceFailureReported = false;
+	const savePlan = (account) => gen$1(function* () {
+		if (current !== account) return;
+		const encoded = yield* encodeCredentials$1(account);
+		yield* secrets.set(CREDENTIAL_NAME$1, new TextEncoder().encode(encoded));
+	}).pipe(credentialLock.withPermits(1), catch_((error) => sync$1(() => reportError(error, { operation: "deepai.plan_save" }))));
+	const status = gen$1(function* () {
+		const now = yield* currentTimeMillis;
+		if (current && (!accountRecovery || accountRecovery === "unavailable") && !pendingRefresh && now - lastAllowanceCheckedAt >= refreshCooldownMs) {
+			const requestedAccount = current;
+			const generation = ++refreshGeneration;
+			const allowanceReady = yield* make$218();
+			pendingAllowance = allowanceReady;
+			lastAllowanceCheckedAt = now;
+			const fiber = yield* gen$1(function* () {
+				const askedAt = checkInNow();
+				let lockedAt;
+				const readAllowance = checkInLock.withPermits(1)(suspend(() => {
+					lockedAt = checkInNow();
+					return api("/theos");
+				})).pipe(timeout("30 seconds"), tapError$1((error) => sync$1(() => {
+					if (allowanceFailureReported || current !== requestedAccount) return;
+					allowanceFailureReported = true;
+					const waited = ((lockedAt ?? checkInNow()) - askedAt) / 1e3;
+					reportError(error, {
+						operation: "deepai.theos",
+						tags: {
+							...deepAIAccountDiagnosticTags(error),
+							step: lockedAt === void 0 ? "lock" : theosStep,
+							lock_wait_s: waited < 1 ? "<1" : waited < 10 ? "<10" : waited < 30 ? "<30" : "30+"
+						}
+					});
+				})), orElseSucceed(() => null), tap$1((allowance) => gen$1(function* () {
+					if (current !== requestedAccount) return;
+					allowanceStale = true;
+					lastAllowanceCheckedAt = yield* currentTimeMillis;
+					if (allowance && typeof allowance === "object" && "enabled" in allowance && typeof allowance.enabled === "boolean") {
+						const a = allowance;
+						const balance = allowanceAmount(a.balance);
+						const granted = allowanceAmount(a.granted);
+						const packages = allowancePackages(a.packages);
+						const banking = allowanceBanking(a.banking);
+						if (!allowance.enabled || balance !== void 0) {
+							lastAllowance = {
+								enabled: allowance.enabled,
+								...balance !== void 0 ? { balance } : {},
+								...granted !== void 0 ? { granted } : {},
+								...typeof a.refresh_at === "string" ? { refreshAt: a.refresh_at } : {},
+								...packages.length ? { packages } : {},
+								...banking ? { banking } : {}
+							};
+							allowanceStale = false;
+						}
+						if (typeof a.lane_version === "number" && a.lane_version >= DEEPAI_LANE_VERSION && !isDeepAICatalogCurrent(catalog)) {
+							yield* notify;
+							yield* succeed$4(allowanceReady, void 0);
+							yield* refreshModels;
+							return;
+						}
+					}
+					yield* notify;
+					yield* succeed$4(allowanceReady, void 0);
+				})));
+				const [allowance, entitlement] = yield* all$1([readAllowance, (requestedAccount.host ? succeed$1(null) : api("/get_usage_summary")).pipe(timeout("30 seconds"), orElseSucceed(() => null))], { concurrency: 2 });
+				if (current === requestedAccount && generation === refreshGeneration) {
+					refreshCooldownMs = allowance !== null && entitlement !== null ? 3e4 : 3e5;
+					if (entitlement && typeof entitlement === "object" && "is_authenticated" in entitlement && entitlement.is_authenticated === true && "is_pro" in entitlement && typeof entitlement.is_pro === "boolean" && !("error" in entitlement && entitlement.error)) {
+						const plan = "plan" in entitlement && typeof entitlement.plan === "string" ? entitlement.plan : void 0;
+						const proChanged = current.isPro !== entitlement.is_pro;
+						if (proChanged || lastPlan !== plan) {
+							current.isPro = entitlement.is_pro;
+							lastPlan = plan;
+							if (proChanged) {
+								yield* savePlan(requestedAccount);
+								yield* refreshModels.pipe(ignore({ log: true }));
+							}
+							yield* notify;
+						}
+					}
+				}
+			}).pipe(ensuring(gen$1(function* () {
+				yield* succeed$4(allowanceReady, void 0);
+				if (generation === refreshGeneration) {
+					pendingRefresh = void 0;
+					pendingAllowance = void 0;
+				}
+			}))).pipe(forkIn(scope));
+			pendingRefresh = join$1(fiber);
+		}
+		if (pendingRefresh) yield* pendingRefresh.pipe(timeoutOption("250 millis"));
+		return accountSnapshot();
+	});
+	const clearRequests = () => {
+		refreshGeneration++;
+		pendingAllowance = void 0;
+		pendingRefresh = void 0;
+		syncRequests.abort();
+		syncRequests = new AbortController();
+		requests.abort();
+		requests = new AbortController();
+		transport.cancelRequests();
+		lastAllowance = null;
+		lastPlan = void 0;
+		lastAllowanceCheckedAt = -Infinity;
+		lastManualRefreshAt = -Infinity;
+		refreshCooldownMs = 3e4;
+		allowanceStale = false;
+		allowanceFailureReported = false;
+		catalogFailureReported = false;
+		accountRecovery = void 0;
+		accountRefusal = void 0;
+		forgetSignInRefusal();
+		checkInFailur

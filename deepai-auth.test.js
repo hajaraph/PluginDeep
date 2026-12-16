@@ -1,7 +1,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const http = require('node:http')
-const { exchangeCode, modelUrl, parseAccount, startDeepAISignIn } = require('./deepai-auth')
+const { codeChallenge, exchangeCode, modelUrl, parseAccount, startDeepAISignIn } = require('./deepai-auth')
 
 function get(url) {
   return new Promise((resolve, reject) => {
@@ -33,6 +33,19 @@ test('échange le code contre la clé DeepAI (flux du connecteur, sans PKCE)', a
   assert.equal(vu.options.method, 'POST')
   assert.deepEqual(JSON.parse(vu.options.body), { code: 'code123' })
   assert.equal(vu.options.headers['User-Agent'], 'node')
+  assert.equal(codeChallenge('abc'), 'ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0')
+})
+
+test('échange avec PKCE : code_verifier envoyé seulement s’il est fourni', async () => {
+  let body
+  const fetchImpl = async (url, options) => {
+    body = JSON.parse(options.body)
+    return { ok: true, status: 200, text: async () => JSON.stringify({ api_key: 'k' }) }
+  }
+  await exchangeCode('c', { fetch: fetchImpl, codeVerifier: 'verifier-123' })
+  assert.deepEqual(body, { code: 'c', code_verifier: 'verifier-123' })
+  await exchangeCode('c', { fetch: fetchImpl })
+  assert.deepEqual(body, { code: 'c' })
 })
 
 test('accepte aussi le champ key et refuse une réponse sans clé', async () => {
@@ -62,6 +75,8 @@ test('le retour navigateur valide le state puis termine la session', async t => 
   const port = signIn.searchParams.get('port')
   assert.match(state, /^[0-9a-f]{64}$/)
   assert.match(port, /^\d+$/)
+  assert.match(signIn.searchParams.get('code_challenge') || '', /^[A-Za-z0-9_-]{43}$/)
+  assert.equal(signIn.searchParams.get('code_challenge_method'), 'S256')
 
   const mauvais = await get(`http://127.0.0.1:${port}/auth-callback?code=x&state=${'0'.repeat(64)}`)
   assert.equal(mauvais.status, 400)
@@ -93,4 +108,5 @@ test('parseAccount valide le compte stocké sans exposer de clé invalide', () =
   const account = parseAccount(JSON.stringify({ apiKey: 'k', username: 'd', isPro: true, obtainedAt: '2026-01-01' }))
   assert.deepEqual(account, { apiKey: 'k', username: 'd', isPro: true, obtainedAt: '2026-01-01' })
   assert.equal(modelUrl('/models', {}), 'https://api.deepai.org/deepai_code/models')
+  assert.equal(modelUrl('/theos', {}), 'https://api.deepai.org/deepai_code/theos')
 })

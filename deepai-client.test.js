@@ -56,7 +56,7 @@ test('liste les modèles et sonde une nouvelle lane sur 426', async () => {
     const lane = options.headers['X-DeepAI-Code-Theos']
     lanesVues.push(lane)
     assert.equal(options.headers['Api-Key'], 'cle-test')
-    if (lane === '8') return jsonResponse(426, { error: { code: 'lane_version_unsupported', message: 'old' } })
+    if (lane === '10') return jsonResponse(426, { error: { code: 'lane_version_unsupported', message: 'old' } })
     return jsonResponse(200, {
       data: [
         { id: 'modele-a', name: 'Modèle A', reasoning: true, contextWindow: 320000, maxTokens: 64000, theosPerRequest: '0', input: ['text', 'image'] },
@@ -68,14 +68,14 @@ test('liste les modèles et sonde une nouvelle lane sur 426', async () => {
   client.setApiKey('cle-test')
   client.setMachine('f'.repeat(64))
   const models = await client.listModels()
-  assert.equal(client.lane, '9')
+  assert.equal(client.lane, '11')
   assert.deepEqual(models.map(m => m.id), ['modele-a', 'modele-b'])
   assert.equal(models[0].contextWindow, 320000)
   assert.equal(models[0].theosPerRequest, '0')
   assert.equal(models[1].theosPerSecond.input, '0.5')
   assert.equal(models[1].theosPerSecond.output, '1.2')
   assert.equal(models[1].theosPerSecond.bad, undefined)
-  assert.ok(lanesVues.includes('8') && lanesVues.includes('9'))
+  assert.ok(lanesVues.includes('10') && lanesVues.includes('11'))
 })
 
 test('chat streamé : check-in /theos, en-têtes, texte + réflexion + usage', async () => {
