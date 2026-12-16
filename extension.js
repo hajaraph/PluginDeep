@@ -817,6 +817,7 @@ function activate(context) {
     session.busy = true
     session.taskPaused = false
     session.abort = new AbortController()
+    session.repeatCalls = new Map()
     const historyStart = session.history.length
     const rowsStart = session.rows.length
     const userId = randomBytes(16).toString('hex')
@@ -964,7 +965,8 @@ function activate(context) {
           type: 'function',
           function: { name: call.name, arguments: call.arguments || '{}' }
         }))
-        // Garde-fou anti-tournant : le même appel d'outil répété 3 fois recadre le modèle.
+        // Garde-fou anti-tournant : le même appel d'outil répété 3 fois dans le tour courant
+        // recadre le modèle. On ne lui demande jamais d’arrêter la tâche, seulement de changer d’approche.
         let repeated = 0
         for (const call of calls) {
           const key = call.name + '\u0000' + (call.arguments || '{}')
@@ -974,7 +976,16 @@ function activate(context) {
           if (count >= 3) repeated++
         }
         if (repeated) {
-          apiMessages.push({ role: 'user', content: t('Tu as répété les mêmes appels d’outils sans progrès. Arrête cette exploration, utilise les résultats déjà obtenus et donne maintenant ta réponse finale.') })
+          // Rappel de la demande initiale : sans elle le modèle conclut qu’aucune tâche n’a été formulée.
+          const firstAsk = session.history.find(message =>
+            message.role === 'user' && typeof message.content === 'string' &&
+            message.content.trim() && !message.content.startsWith(SUMMARY_PREFIX))
+          const original = firstAsk ? '\n' + t('Demande initiale de l’utilisateur :') + ' ' + firstAsk.content.trim().slice(0, 600) : ''
+          apiMessages.push({
+            role: 'user',
+            content: t('Tu as répété le même appel d’outil sans résultat nouveau. Change d’approche : ne répète pas cet appel, utilise un autre outil ou des paramètres différents (par exemple list_files avec un pattern, ou search), puis continue jusqu’à accomplir la demande initiale.') + original
+          })
+          session.repeatCalls = new Map()
         }
         const assistantMessage = { role: 'assistant', content: output, tool_calls: toolCalls }
         if (result.reasoning) assistantMessage.reasoning_content = result.reasoning

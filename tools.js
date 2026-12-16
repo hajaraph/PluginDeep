@@ -105,7 +105,7 @@ const TOOL_DEFS = [
           shell: {
             type: 'string',
             enum: ['auto', 'powershell', 'pwsh', 'cmd', 'bash', 'sh', 'zsh', 'fish'],
-            description: 'Shell to run the command with: powershell (default Windows), pwsh, cmd (Windows), bash, sh (default macOS/Linux), zsh, fish; auto picks the OS default. Use bash for POSIX syntax on Windows when available.'
+            description: 'Shell to run the command with: powershell (default Windows), pwsh, cmd (Windows), bash, sh (default macOS/Linux), zsh, fish; auto picks the OS default. On Windows the default is Windows PowerShell 5.1: write PowerShell syntax (Get-ChildItem, no "ls -la", no "&&" or "||" or "2>/dev/null"). Pass shell="bash" for POSIX syntax when Git Bash is installed.'
           },
           timeout: { type: 'integer', minimum: 1, maximum: 600, description: 'Timeout in seconds (default 120, max 600)' }
         },
@@ -123,7 +123,9 @@ const TOOL_GUIDANCE = [
   '- Targeted change to an existing file -> read_file first, then edit_file with an exact unique old_text. Never use write_file or shell redirection for a small patch.',
   '- New file or intentional full rewrite -> write_file.',
   '- Tests, builds, package managers, git, or executing code -> run_command. Never use the shell for file operations.',
-  '- Batch independent read/search/list calls in one reply, never repeat an identical call, and answer as soon as you have enough information.'
+  '- On Windows, run_command defaults to Windows PowerShell 5.1: use PowerShell syntax (Get-ChildItem, Select-String), never ls -la, wc, cat, &&, || or 2>/dev/null. Pass shell="bash" if POSIX syntax is really needed.',
+  '- Batch independent read/search/list calls in one reply, never repeat an identical call, and answer as soon as you have enough information.',
+  '- When a tool result mentions a next offset or remaining lines, continue reading that file instead of re-calling the same request.'
 ].join('\n')
 
 // Lecture autorisée hors du projet : les fichiers des emplacements d'agents
@@ -180,7 +182,7 @@ function resolveInside(root, value) {
   const target = isAbsolute(value) ? normalize(value) : join(root, value)
   const rel = relative(root, target).replaceAll('\\', '/')
   if (!rel || rel === '..' || rel.startsWith('../') || isAbsolute(rel)) {
-    throw new Error('Chemin hors du projet : ' + value)
+    throw new Error(`Chemin hors du projet : ${value}. Utilisez un chemin relatif au dossier du workspace (${root}).`)
   }
   if (/(^|\/)(?:\.git|node_modules|\.ssh|\.codegraph)(\/|$)/i.test(rel)) {
     throw new Error('Chemin exclu : ' + value)
@@ -266,8 +268,9 @@ async function readFileTool(args, root) {
     out += rendered
   }
   const shown = out.split('\n').filter(Boolean).length
+  const next = offset + shown
   const note = offset - 1 + shown < lines.length ?
-    `\n…[${rel} : lignes ${offset}-${offset + shown - 1} sur ${lines.length}, relire avec offset=${offset + shown}]` : ''
+    `\n…[${rel} : lignes ${offset}-${offset + shown - 1} sur ${lines.length}, la suite est à partir de la ligne ${next} — rappelez read_file avec path="${rel}", offset=${next}]` : ''
   return `[${rel}]\n` + out.trimEnd() + note
 }
 

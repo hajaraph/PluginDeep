@@ -57,6 +57,8 @@
   "Envoi du message…": "Sending message…",
   "Lis directement l’image jointe, sans chercher de fichier ni lancer de script ou d’outil pour la lire. Si tu ne vois pas l’image, signale-le.": "Read the attached image directly. Do not search for a file or run a script or tool to read it. If you cannot see the image, say so.",
   "L’image est bien jointe à ce message sous forme de data URL (bloc image). Regarde-la directement : décris ce qu’elle montre et réponds à la demande, sans dire que tu ne la vois pas.": "The image is attached to this message as a data URL (image block). Look at it directly: describe what it shows and answer the request without saying you cannot see it.",
+  "Tu as répété le même appel d’outil sans résultat nouveau. Change d’approche : ne répète pas cet appel, utilise un autre outil ou des paramètres différents (par exemple list_files avec un pattern, ou search), puis continue jusqu’à accomplir la demande initiale.": "You repeated the same tool call with no new result. Change approach: don't repeat that call, use another tool or different parameters (for example list_files with a pattern, or search), then keep going until the original request is done.",
+  "Demande initiale de l’utilisateur :": "Original user request:",
   "Retirez l’image avant d’en coller une autre.": "Remove the image before pasting another one.",
   "Image invalide. Formats acceptés : PNG, JPEG, WebP ou GIF, 10 Mo maximum.": "Invalid image. Use PNG, JPEG, WebP or GIF up to 10 MB.",
   "Impossible de joindre l’image.": "Could not attach the image.",
