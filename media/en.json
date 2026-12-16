@@ -300,5 +300,6 @@
   "Empreinte machine introuvable. Définissez DEEPAI_MACHINE_ID puis rouvrez VS Code.": "Machine fingerprint not found. Set DEEPAI_MACHINE_ID then reopen VS Code.",
   "Session DeepAI directe invalide. Reconnectez-vous.": "Direct DeepAI session invalid. Sign in again.",
   "Requête DeepAI directe impossible.": "Direct DeepAI request failed.",
-  "Connectez-vous à DeepAI pour commencer.": "Sign in to DeepAI to get started."
+  "Connectez-vous à DeepAI pour commencer.": "Sign in to DeepAI to get started.",
+  "Contexte utilisé": "Context used"
 }

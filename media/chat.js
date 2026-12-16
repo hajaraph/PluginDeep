@@ -215,6 +215,7 @@ function update() {
   $('#project').title = state.project || t('Choisir un projet')
   $('#model span').textContent = state.model || (online ? t('Choisir un modèle') : t('Modèle'))
   $('#model').title = [state.provider, state.model].filter(Boolean).join(' · ') || t('Choisir un modèle')
+  renderContext(state.context)
   const mode = modes[state.mode] || modes['approval-required']
   $('#mode span').textContent = t(mode[0])
   $('#mode').dataset.mode = state.mode
@@ -235,6 +236,28 @@ function update() {
   else if (state.phase === 'interrupted' && lastPrompt && !input.textContent) notice('Tâche interrompue.', 'Reprendre le message', 'resume')
   else if (online && state.needsAccount) notice('Aucun modèle connecté.', 'Se connecter à DeepAI', 'official')
   else notice()
+}
+
+function renderContext(context) {
+  const meter = $('#context-meter')
+  if (!meter) return
+  const used = Number(context?.used)
+  const total = Number(context?.total)
+  if (!Number.isFinite(used) || !Number.isFinite(total) || total <= 0 || used <= 0) {
+    meter.hidden = true
+    return
+  }
+  const ratio = Math.max(0, Math.min(1, used / total))
+  const percent = Math.round(ratio * 100)
+  meter.hidden = false
+  meter.dataset.level = ratio >= 0.9 ? 'full' : ratio >= 0.75 ? 'warn' : 'ok'
+  const fill = meter.querySelector('.fill')
+  fill.style.strokeDasharray = String(Math.max(ratio * 100, 0.01)) + ' 100'
+  const compact = value => value >= 1000 ? (value / 1000).toFixed(value >= 100000 ? 0 : 1).replace(/\.0$/, '') + 'k' : String(value)
+  meter.querySelector('.context-text').textContent = percent + '%'
+  meter.title = t('Contexte utilisé') + ' : ' + compact(used) + ' / ' + compact(total) +
+    ' (' + percent + '%)' + (context?.window ? ' · ' + compact(context.window) : '')
+  meter.setAttribute('aria-label', meter.title)
 }
 
 function inline(element, text) {

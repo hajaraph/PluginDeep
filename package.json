@@ -2,7 +2,7 @@
   "name": "plugin-deep",
   "displayName": "PluginDeep",
   "description": "Chat indépendant pour DeepAI Code dans la barre latérale de VS Code et VSCodium sous Windows. Le panneau communique directement avec l’API DeepAI, sans lancer Desktop.",
-  "version": "0.7.50",
+  "version": "0.7.51",
   "publisher": "plugindeep",
   "engines": {
     "vscode": "^1.85.0"

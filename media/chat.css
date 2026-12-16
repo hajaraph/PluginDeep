@@ -357,6 +357,18 @@ button.mention:hover span { text-decoration:underline }
 .tool-end { margin-left:auto; max-width:100%; justify-content:flex-end; gap:5px }
 #more { flex:none; padding:6px }
 .model-group { display:flex; min-width:0; align-items:center; border-radius:18px; background:color-mix(in srgb,currentColor 12%,transparent); font-size:.91em }
+#context-meter { display:flex; align-items:center; gap:3px; flex:none; padding:2px 5px 2px 2px; border-radius:18px; font-size:.82em; color:var(--subtle); font-variant-numeric:tabular-nums; cursor:default }
+#context-meter[hidden] { display:none }
+#context-meter .context-ring { width:18px; height:18px; flex:none; transform:rotate(-90deg) }
+#context-meter circle { fill:none; stroke-width:2.2 }
+#context-meter .track { stroke:color-mix(in srgb,currentColor 26%,transparent) }
+#context-meter .fill { stroke:var(--vscode-charts-blue,#47bbdc); stroke-dasharray:0 100; stroke-linecap:round; transition:stroke-dasharray .3s ease,stroke .3s ease }
+#context-meter[data-level=warn] .fill { stroke:var(--vscode-editorWarning-foreground,#e5b76a) }
+#context-meter[data-level=full] .fill { stroke:var(--vscode-errorForeground,#ef7777) }
+#context-meter .context-text { white-space:nowrap; font-size:.96em; opacity:.85 }
+@media (forced-colors:active) {
+  #context-meter .fill { stroke:Highlight; forced-color-adjust:none }
+}
 .model-group button { padding:4px 7px; gap:4px; border-radius:14px; white-space:nowrap }
 .model-group button:disabled,#mode:disabled { opacity:.85 }
 #model { color:var(--vscode-input-foreground); font-weight:500 }

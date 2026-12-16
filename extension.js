@@ -249,6 +249,7 @@ function activate(context) {
       levels, effortId: session?.effortId,
       effort: levels.find(level => level.id === session?.effortId)?.label,
       imageHint: model && !modelSupportsImages(model) ? t('Ce modèle ne lit pas les images.') : undefined,
+      context: contextUsage(session),
       modes: DIRECT_MODES, mode: session?.mode || pluginSettingsCache?.permissionMode || 'approval-required',
       queue: (session?.pendingQueue || []).map(item => ({
         id: item.id, label: item.text.split('\n')[0].slice(0, 120), editable: true, local: true
@@ -259,6 +260,15 @@ function activate(context) {
       followUpBehavior: desktopSettingsCache?.client.followUpBehavior || 'queue',
       pending: false, submitting: undefined, failure: undefined
     }
+  }
+
+  // Remplissage du contexte pour la jauge du webview (utilisé / fenêtre du modèle).
+  function contextUsage(session) {
+    const model = session?.model
+    const window = Number(model?.contextWindow)
+    const used = Number(session?.lastUsageInput)
+    if (!Number.isFinite(window) || window <= 0 || !Number.isFinite(used) || used <= 0) return undefined
+    return { used, window, total: window }
   }
 
   // Affichage lisible du coût Theos d'un modèle (theosPerRequest / theosPerSecond).
@@ -904,6 +914,7 @@ function activate(context) {
         output = result.text || output
         if (reasoningShown) showReasoning('completed', true)
         session.lastUsageInput = result.usage?.prompt_tokens || session.lastUsageInput
+        post({ state: directState() })
         assistantRow.text = output
         assistantRow.markdownHtml = renderMarkdown(output, session.blocks, assistantId, false)
         assistantRow.streaming = false
