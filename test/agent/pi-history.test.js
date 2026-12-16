@@ -4,7 +4,7 @@ const {
   SUMMARY_PREFIX, slugForCwd, piSessionsDir, sessionHeader, piEntry,
   parsePiSession, piUserEntry, piAssistantEntry, piToolResultEntry,
   titleFromContent, userContent
-} = require('../../src/agent/pi-history.js')
+} = require('../../src/agent/pi-history.ts')
 
 test('slug du cwd comme les dossiers sessions du Desktop', () => {
   assert.equal(slugForCwd('d:\\PluginDeep'), '--d--PluginDeep--')

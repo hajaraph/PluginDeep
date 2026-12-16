@@ -1,6 +1,64 @@
 const { randomBytes, randomUUID } = require('node:crypto')
 const { homedir } = require('node:os')
 const { join } = require('node:path')
+import type { ApiMessage, FunctionCall, ImageAttachment, JsonRecord, UsageRecord } from '../types.ts'
+
+type PiContentBlock =
+  | { type: 'text'; text: string }
+  | { type: 'thinking'; thinking: string }
+  | { type: 'toolCall'; id: string; name: string; arguments: unknown }
+  | ({ type: 'image' } & ImageAttachment)
+interface PiMessage extends JsonRecord {
+  role: string
+  content?: string | PiContentBlock[]
+  usage?: PiUsage
+  timestamp?: number
+  toolCallId?: string
+  toolName?: string
+  isError?: boolean
+  durationMs?: number
+  thinkingLevel?: string
+}
+interface PiUsage extends UsageRecord {
+  input?: number
+  cacheRead?: number
+  cacheWrite?: number
+  cost?: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number }
+}
+export interface PiEntry extends JsonRecord {
+  type: string
+  id: string
+  parentId?: string | null
+  timestamp?: string
+  cwd?: string
+  version?: string
+  modelId?: string
+  thinkingLevel?: string
+  firstKeptEntryId?: string
+  summary?: string
+  displayText?: string
+  message?: PiMessage
+}
+export interface PiSession {
+  id: string
+  cwd?: string
+  modelId?: string
+  thinkingLevel?: string
+  lastId?: string
+  messages: ApiMessage[]
+  messageIds: string[]
+  lastUsageInput?: number
+}
+interface PiAssistantOptions {
+  text?: string
+  reasoning?: string
+  toolCalls?: FunctionCall[]
+  modelId?: string
+  thinkingLevel?: string
+  usage?: UsageRecord
+  stopReason?: string
+  api?: string
+}
 
 // Alignement avec DeepAI Code Desktop : les sessions pi vivent dans
 // ~/.deepai-code/userdata/deepai/pi/deepai/sessions/<slug-du-cwd>/<ts>_<uuid>.jsonl
@@ -8,7 +66,7 @@ const { join } = require('node:path')
 
 const SUMMARY_PREFIX = '[Résumé de la conversation précédente]'
 
-function slugForCwd(cwd) {
+function slugForCwd(cwd: string): string {
   return '--' + String(cwd).replace(/[^a-zA-Z0-9]/g, '-') + '--'
 }
 
@@ -16,7 +74,7 @@ function piHomeDir() {
   return join(homedir(), '.deepai-code', 'userdata', 'deepai', 'pi', 'deepai')
 }
 
-function piSessionsDir(cwd) {
+function piSessionsDir(cwd: string): string {
   return join(piHomeDir(), 'sessions', slugForCwd(cwd))
 }
 
@@ -28,28 +86,30 @@ function newEntryId() {
   return randomBytes(4).toString('hex')
 }
 
-function sessionHeader(id, cwd, timestamp = new Date().toISOString()) {
+function sessionHeader(id: string, cwd: string, timestamp = new Date().toISOString()): PiEntry {
   return { type: 'session', version: '3', id, timestamp, cwd }
 }
 
-function piEntry(type, parentId, fields = {}, timestamp = new Date().toISOString()) {
+function piEntry(type: string, parentId: string | null | undefined, fields: JsonRecord = {}, timestamp = new Date().toISOString()): PiEntry {
   return { type, id: newEntryId(), parentId: parentId || null, timestamp, ...fields }
 }
 
-function contentText(content) {
+function contentText(content: unknown): string {
   if (typeof content === 'string') return content
   if (!Array.isArray(content)) return ''
-  return content.filter(block => block?.type === 'text' && typeof block.text === 'string')
+  return content.filter((block): block is { type: 'text'; text: string } => Boolean(block && typeof block === 'object' &&
+    (block as { type?: unknown }).type === 'text' && typeof (block as { text?: unknown }).text === 'string'))
     .map(block => block.text).join('')
 }
 
 // Blocs image de pi : { type: 'image', data: base64, mimeType }.
-function imageBlocks(content) {
+function imageBlocks(content: unknown): ImageAttachment[] {
   if (!Array.isArray(content)) return []
   return content
-    .filter(block => block?.type === 'image' && typeof block.data === 'string' && block.data &&
-      typeof block.mimeType === 'string')
-    .map(block => ({ type: 'image', data: block.data, mimeType: block.mimeType }))
+    .filter((block): block is { type: 'image'; data: string; mimeType: string } => Boolean(block && typeof block === 'object' &&
+      (block as { type?: unknown }).type === 'image' && typeof (block as { data?: unknown }).data === 'string' &&
+      (block as { data: string }).data && typeof (block as { mimeType?: unknown }).mimeType === 'string'))
+    .map(block => ({ data: block.data, mimeType: block.mimeType }))
 }
 
 // Instructions ajoutées aux anciennes versions dans le texte utilisateur (FR/EN) :
@@ -60,7 +120,7 @@ const LEGACY_IMAGE_INSTRUCTIONS = [
   /\n*\s*L[’']image est bien jointe à ce message sous forme de data URL \(bloc image\)\. Regarde-la directement : décris ce qu[’']elle montre et réponds à la demande, sans dire que tu ne la vois pas\.?/gi
 ]
 
-function stripLegacyImageInstructions(text) {
+function stripLegacyImageInstructions(text: string): string {
   let out = String(text || '')
   for (const pattern of LEGACY_IMAGE_INSTRUCTIONS) out = out.replace(pattern, '')
   return out.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
@@ -68,13 +128,13 @@ function stripLegacyImageInstructions(text) {
 
 // Le premier message utilisateur porte parfois un marqueur d'image (« [Image: {uuid}.png; ref=image_…] »)
 // et l'enveloppe <t3_context> du Desktop : ce n'est pas un titre lisible.
-function cleanUserText(content) {
+function cleanUserText(content: unknown): string {
   let text = contentText(content)
   text = text.replace(/<t3_context\b[^>]*>[\s\S]*?<\/t3_context>/gi, '')
   return stripLegacyImageInstructions(text).replace(/\[Image:[^\]\n]*\]/g, '').replace(/[ \t]+\n/g, '\n').trim()
 }
 
-function titleFromContent(content) {
+function titleFromContent(content: unknown): string {
   for (const line of cleanUserText(content).split(/\r?\n/)) {
     const title = line.trim()
     if (title) return title.slice(0, 90)
@@ -82,51 +142,52 @@ function titleFromContent(content) {
   return ''
 }
 
-function parsePiSession(text) {
-  let header
-  let modelId
-  let thinkingLevel
-  let lastId
-  let lastUsageInput
-  const messages = []
-  const messageIds = []
+function parsePiSession(text: string): PiSession | undefined {
+  let header: PiEntry | undefined
+  let modelId: string | undefined
+  let thinkingLevel: string | undefined
+  let lastId: string | undefined
+  let lastUsageInput: number | undefined
+  const messages: ApiMessage[] = []
+  const messageIds: string[] = []
   for (const line of String(text).split(/\r?\n/)) {
     if (!line.trim()) continue
     let entry
-    try { entry = JSON.parse(line) } catch { continue }
+    try { entry = JSON.parse(line) as PiEntry } catch { continue }
     if (entry.id) lastId = entry.id
     if (entry.type === 'session') { header = entry; continue }
     if (entry.type === 'model_change') { modelId = entry.modelId; continue }
     if (entry.type === 'thinking_level_change') { thinkingLevel = entry.thinkingLevel; continue }
     if (entry.type === 'compaction') {
       if (typeof entry.summary === 'string' && entry.summary) {
-        const at = entry.firstKeptEntryId ? messageIds.indexOf(entry.firstKeptEntryId) : -1
-        const keptIds = at >= 0 ? messageIds.slice(at) : []
-        const kept = at >= 0 ? messages.slice(at) : []
+        const at: number = entry.firstKeptEntryId ? messageIds.indexOf(entry.firstKeptEntryId) : -1
+        const keptIds: string[] = at >= 0 ? messageIds.slice(at) : []
+        const kept: ApiMessage[] = at >= 0 ? messages.slice(at) : []
         messages.length = 0
         messageIds.length = 0
         messages.push({ role: 'user', content: SUMMARY_PREFIX + '\n' + entry.summary }, ...kept)
-        messageIds.push(entry.id, ...keptIds)
+        messageIds.push(entry.id || '', ...keptIds)
       }
       continue
     }
     if (entry.type !== 'message') continue
-    const message = entry.message || {}
+    const message: PiMessage = entry.message || { role: '', content: [] }
+    const entryId = entry.id || ''
     if (message.role === 'user') {
       const content = stripLegacyImageInstructions(contentText(message.content))
       const images = imageBlocks(message.content)
       if (!content && !images.length) continue
       if (content.startsWith(SUMMARY_PREFIX)) { messages.length = 0; messageIds.length = 0 }
       // Les images restent hors du texte : jamais dans le titre, la compaction ou l'affichage.
-      const parsed = { role: 'user', content }
+      const parsed: ApiMessage = { role: 'user', content }
       if (typeof entry.displayText === 'string') parsed.displayText = entry.displayText
       if (images.length) parsed.images = images
       messages.push(parsed)
-      messageIds.push(entry.id)
+      messageIds.push(entryId)
     } else if (message.role === 'assistant') {
       let content = ''
       let reasoning = ''
-      const toolCalls = []
+      const toolCalls: NonNullable<ApiMessage['tool_calls']> = []
       for (const block of Array.isArray(message.content) ? message.content : []) {
         if (block?.type === 'text') content += block.text || ''
         else if (block?.type === 'thinking') reasoning += block.thinking || ''
@@ -142,37 +203,37 @@ function parsePiSession(text) {
       }
       if (!content && !toolCalls.length) continue
       if (message.usage) lastUsageInput = contextTokens(message.usage) || lastUsageInput
-      const parsed = { role: 'assistant', content }
+      const parsed: ApiMessage = { role: 'assistant', content }
       if (reasoning) parsed.reasoning_content = reasoning
       if (toolCalls.length) parsed.tool_calls = toolCalls
       messages.push(parsed)
-      messageIds.push(entry.id)
+      messageIds.push(entryId)
     } else if (message.role === 'toolResult') {
       messages.push({ role: 'tool', tool_call_id: message.toolCallId, content: contentText(message.content) })
-      messageIds.push(entry.id)
+      messageIds.push(entryId)
     }
   }
-  if (!header) return undefined
+  if (!header || typeof header.id !== 'string') return undefined
   return { id: header.id, cwd: header.cwd, modelId, thinkingLevel, lastId, messages, messageIds, lastUsageInput }
 }
 
-function userContent(text, images = []) {
-  const content = text ? [{ type: 'text', text }] : []
+function userContent(text: string, images: ImageAttachment[] = []): Array<{ type: 'text'; text: string } | ({ type: 'image' } & ImageAttachment)> {
+  const content: Array<{ type: 'text'; text: string } | ({ type: 'image' } & ImageAttachment)> = text ? [{ type: 'text', text }] : []
   for (const image of images) {
     if (image?.data && image.mimeType) content.push({ type: 'image', data: image.data, mimeType: image.mimeType })
   }
   return content
 }
 
-function piUserEntry(parentId, text, images = [], displayText) {
+function piUserEntry(parentId: string | null | undefined, text: string, images: ImageAttachment[] = [], displayText?: string): PiEntry {
   return piEntry('message', parentId, {
     ...(displayText && displayText !== text ? { displayText } : {}),
     message: { role: 'user', content: userContent(text, images), timestamp: Date.now() }
   })
 }
 
-function tokenUsage(usage = {}) {
-  const count = n => Number.isSafeInteger(n) && n > 0 ? n : 0
+function tokenUsage(usage: UsageRecord = {}): { input: number; output: number; cacheRead: number; cacheWrite: number; reasoning: number; totalTokens: number } {
+  const count = (n: unknown): number => typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : 0
   const input = count(usage.prompt_tokens ?? usage.input_tokens)
   const output = count(usage.completion_tokens ?? usage.output_tokens)
   const details = usage.prompt_tokens_details ?? usage.input_tokens_details
@@ -185,25 +246,25 @@ function tokenUsage(usage = {}) {
   }
 }
 
-function contextTokens(usage) {
-  return (usage.input || 0) + (usage.cacheRead || 0) + (usage.cacheWrite || 0)
+function contextTokens(usage: PiUsage | undefined): number {
+  return (usage?.input || 0) + (usage?.cacheRead || 0) + (usage?.cacheWrite || 0)
 }
 
-function piAssistantEntry(parentId, {
+function piAssistantEntry(parentId: string | null | undefined, {
   text = '', reasoning = '', toolCalls = [], modelId, thinkingLevel, usage, stopReason, api = 'openai-completions'
-}) {
-  const content = []
+}: PiAssistantOptions): PiEntry {
+  const content: PiContentBlock[] = []
   if (reasoning) content.push({ type: 'thinking', thinking: reasoning })
   if (text) content.push({ type: 'text', text })
   for (const call of toolCalls) {
-    let args = {}
-    try { args = JSON.parse(call.arguments || '{}') } catch { args = {} }
+    let args: unknown = {}
+    try { args = JSON.parse(call.arguments || '{}') as unknown } catch { args = {} }
     content.push({
       type: 'toolCall', id: call.id || 'call_' + newEntryId() + newEntryId(),
       name: call.name, arguments: args
     })
   }
-  const message = {
+  const message: PiMessage = {
     role: 'assistant', content,
     api, provider: 'deepai', model: modelId,
     usage: {
@@ -217,7 +278,7 @@ function piAssistantEntry(parentId, {
   return piEntry('message', parentId, { message })
 }
 
-function piToolResultEntry(parentId, toolCallId, toolName, text, isError, durationMs) {
+function piToolResultEntry(parentId: string | null | undefined, toolCallId: string, toolName: string, text: string, isError: boolean, durationMs: number): PiEntry {
   return piEntry('message', parentId, {
     message: {
       role: 'toolResult', toolCallId, toolName,
@@ -228,7 +289,7 @@ function piToolResultEntry(parentId, toolCallId, toolName, text, isError, durati
   })
 }
 
-module.exports = {
+export {
   tokenUsage, contextTokens,
   SUMMARY_PREFIX, slugForCwd, piHomeDir, piSessionsDir, newSessionId, newEntryId,
   contentText, imageBlocks, cleanUserText, titleFromContent, stripLegacyImageInstructions,

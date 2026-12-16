@@ -1,6 +1,6 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { thinkActivity } = require('../../src/agent/think-activity.js')
+const { thinkActivity } = require('../../src/agent/think-activity.ts')
 
 function timeline() {
   const events = []

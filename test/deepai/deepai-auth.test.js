@@ -1,7 +1,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const http = require('node:http')
-const { codeChallenge, exchangeCode, modelUrl, parseAccount, startDeepAISignIn } = require('../../src/deepai/deepai-auth.js')
+const { codeChallenge, exchangeCode, modelUrl, parseAccount, startDeepAISignIn } = require('../../src/deepai/deepai-auth.ts')
 
 function get(url) {
   return new Promise((resolve, reject) => {

@@ -18,9 +18,10 @@
     "url": "https://github.com/hajaraph/PluginDeep"
   },
   "scripts": {
-    "test": "node --test test",
-    "compile": "node scripts/build.js",
-    "package": "node scripts/package.js"
+    "test": "tsx --test test",
+    "typecheck": "tsc --noEmit",
+    "compile": "npm run typecheck && node scripts/build.js",
+    "package": "npm run compile && node scripts/package.js"
   },
   "license": "MIT",
   "activationEvents": [
@@ -152,6 +153,11 @@
     "ui"
   ],
   "devDependencies": {
-    "esbuild": "^0.28.2"
+    "@types/markdown-it": "^14.2.0",
+    "@types/node": "^18.19.130",
+    "@types/vscode": "1.85.0",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2"
   }
 }

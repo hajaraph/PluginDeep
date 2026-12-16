@@ -1,32 +1,123 @@
-const vscode = require('vscode')
+const vscode: typeof import('vscode') = require('vscode')
 const { basename, join } = require('node:path')
 const { randomBytes } = require('node:crypto')
 const { readFileSync } = require('node:fs')
-const { markdownFileLink, renderMarkdown } = require('./shared/markdown.js')
-const { projectFiles, fileReference, folderReference, resolveFolderMention, resolveMention } = require('./shared/composer.js')
-const { getToolContext, TOOL_KIND, executeTool, resolveInside } = require('./agent/tools.js')
 const { appendFile, mkdir, readdir, readFile, stat, unlink, writeFile } = require('node:fs/promises')
-const { contextTokens, tokenUsage, SUMMARY_PREFIX, piSessionsDir, parsePiSession, sessionHeader, newSessionId, piEntry, piUserEntry, piAssistantEntry, piToolResultEntry, titleFromContent } = require('./agent/pi-history.js')
-const { profileForModel, loadAgentsContext, loadSkills, skillCatalog, expandSkillMentions, skillTool, loadSkillBlock } = require('./agent/agent-context.js')
-const { formatSelection } = require('./shared/helpers.js')
-const { DEEPAI_SECRET_KEY, parseAccount, startDeepAISignIn } = require('./deepai/deepai-auth.js')
-const { thinkActivity } = require('./agent/think-activity.js')
-const { ModelCatalog } = require('./deepai/model-catalog.js')
-const { DeepAIClient, defaultEffort, detectMachineFingerprint, effortsForModel, isFreeModel } = require('./deepai/deepai-client.js')
-const { compactionFor, loadDesktopSettings } = require('./config/desktop-settings.js')
-const { loadPluginSettings, savePluginSettings } = require('./config/plugin-settings.js')
-const { connectMcp, mcpTurn } = require('./agent/mcp-client.js')
+import type * as VSCode from 'vscode'
+import type { ApiMessage, FunctionCall, ImageAttachment, UpstreamModel } from './types.ts'
+import { markdownFileLink, renderMarkdown } from './shared/markdown.ts'
+import { projectFiles, fileReference, folderReference, resolveFolderMention, resolveMention, type FileReference } from './shared/composer.ts'
+import { getToolContext, TOOL_KIND, executeTool, resolveInside, type ToolContext } from './agent/tools.ts'
+import { contextTokens, tokenUsage, SUMMARY_PREFIX, piSessionsDir, parsePiSession, sessionHeader, newSessionId, piEntry, piUserEntry, piAssistantEntry, piToolResultEntry, titleFromContent, type PiEntry } from './agent/pi-history.ts'
+import { profileForModel, loadAgentsContext, loadSkills, skillCatalog, expandSkillMentions, skillTool, loadSkillBlock, type Profile, type SkillEntry } from './agent/agent-context.ts'
+import { formatSelection } from './shared/helpers.ts'
+import { DEEPAI_SECRET_KEY, parseAccount, startDeepAISignIn, type DeepAIAccount, type SignInSession } from './deepai/deepai-auth.ts'
+import { thinkActivity } from './agent/think-activity.ts'
+import { ModelCatalog } from './deepai/model-catalog.ts'
+import { DeepAIClient, defaultEffort, detectMachineFingerprint, effortsForModel, isFreeModel } from './deepai/deepai-client.ts'
+import { compactionFor, loadDesktopSettings, type ClientSettings, type PiSettings } from './config/desktop-settings.ts'
+import { loadPluginSettings, savePluginSettings } from './config/plugin-settings.ts'
+import { connectMcp, mcpTurn, type McpConnection, type McpToolEntry } from './agent/mcp-client.ts'
 const english = require('../media/en.json')
-const DIRECT_MODES = ['approval-required', 'auto', 'auto-accept-edits', 'full-access']
+type DirectMode = 'approval-required' | 'auto' | 'auto-accept-edits' | 'full-access'
+type Attachment = ImageAttachment & { name: string }
+interface MessageRow {
+  id: string
+  role: 'user' | 'assistant'
+  text: string
+  markdownHtml: string
+  model?: string
+  runId?: string
+  sentAt?: number
+  streaming?: boolean
+  images?: Array<{ id: string; name: string }>
+}
+interface QueueItem { id: string; text: string }
+interface DirectSession {
+  pending?: boolean
+  models: UpstreamModel[]
+  model?: UpstreamModel
+  effortId?: string
+  mode?: DirectMode
+  history: ApiMessage[]
+  rows: MessageRow[]
+  blocks: Map<string, string[]>
+  busy: boolean
+  pendingQueue: QueueItem[]
+  taskPaused: boolean
+  steerText?: string
+  abort?: AbortController
+  repeatCalls?: Map<string, number>
+  turnId?: string
+  piFile?: string
+  piLastId?: string
+  piMessageIds?: string[]
+  piQueue?: Promise<void>
+  lastUsageInput?: number
+  previewImages?: Map<string, ImageAttachment[]>
+  skillsCache?: Promise<SkillEntry[]>
+  skillsKey?: string
+  stepPaths?: Record<string, string>
+  imageRetried?: boolean
+}
+interface FileIndex { cwd: string; time: number; paths: Promise<Set<string>>; folders?: Set<string> }
+interface ModelPickerItem { label: string; description: string; detail: string; model: UpstreamModel }
+interface DirectError extends Error { code?: string; status?: number; refreshAt?: Date }
+interface ToolArguments extends Record<string, unknown> {
+  path?: string
+  query?: string
+  pattern?: string
+  command?: string
+  name?: string
+  uri?: string
+  server?: string
+  cursor?: string
+}
+interface ToolActivity {
+  id: string
+  runId: string
+  ordinal: number
+  type: string
+  label: string
+  toolInput: string
+  status?: string
+  detail?: string
+  readPath?: string
+  command?: string
+  cwd?: string
+  toolIcon?: string
+  exitCode?: number
+  output?: string
+  readOutput?: string
+}
+interface WebviewMessage extends Record<string, unknown> {
+  type?: string
+  id?: string
+  text?: unknown
+  image?: string
+  request?: unknown
+  requestId?: number
+  action?: string
+  folder?: boolean
+  resume?: boolean
+  index?: number
+}
+const DIRECT_MODES: DirectMode[] = ['approval-required', 'auto', 'auto-accept-edits', 'full-access']
 
-function activate(context) {
+function activate(context: VSCode.ExtensionContext): void {
   const { window, workspace, commands, env, Uri } = vscode
   const media = Uri.joinPath(context.extensionUri, 'media')
   const locale = /^fr(?:-|$)/i.test(env.language) ? 'fr' : 'en-US'
   const translations = locale === 'fr' ? {} : english
-  const t = text => translations[text] ?? text
-  let view, directLogin, directClient, modelCatalog, directSession, directOutput, fileIndex
-  const mcpCatalogs = new Map()
+  const t = (text: string): string => translations[text] ?? text
+  let view: VSCode.WebviewView | undefined
+  let directLogin: SignInSession | undefined
+  let directClient: DeepAIClient | undefined
+  let modelCatalog: InstanceType<typeof ModelCatalog> | undefined
+  let directSession: DirectSession | undefined
+  let directOutput: VSCode.OutputChannel | undefined
+  let fileIndex: FileIndex | undefined
+  const mcpCatalogs = new Map<string, Promise<McpConnection>>()
   let generation = 0
   context.subscriptions.push({ dispose: () => directLogin?.cancel() })
   context.subscriptions.push({ dispose: () => closeAllMcp() })
@@ -36,33 +127,33 @@ function activate(context) {
     if (directSession && name.endsWith('.md')) directSession.skillsCache = undefined
   }))
 
-  function register(id, action) {
-    context.subscriptions.push(commands.registerCommand('pluginDeep.' + id, action))
+  function register<Args extends unknown[]>(id: string, action: (...args: Args) => unknown): void {
+    context.subscriptions.push(commands.registerCommand('pluginDeep.' + id, (...args: unknown[]) => action(...args as Args)))
   }
 
-  function post(message) {
+  function post(message: unknown): void {
     view?.webview.postMessage(message)
   }
 
-  function disconnect() {
+  function disconnect(): void {
     generation++
     directSession?.abort?.abort()
     commands.executeCommand('setContext', 'pluginDeep.open', false)
   }
 
-  function currentFolder() {
+  function currentFolder(): string | undefined {
     const file = window.activeTextEditor?.document.uri
     const folder = (file && workspace.getWorkspaceFolder(file)) || workspace.workspaceFolders?.[0]
     return folder?.uri.scheme === 'file' ? folder.uri.fsPath : undefined
   }
 
-  function openRoot(cwd) {
+  function openRoot(cwd: string | undefined): VSCode.Uri | undefined {
     if (!cwd || !workspace.isTrusted) return
     const root = Uri.file(cwd)
     return workspace.getWorkspaceFolder(root) && root
   }
 
-  async function openReference(ref, folder) {
+  async function openReference(ref: FileReference | undefined, folder: boolean): Promise<unknown> {
     const cwd = currentFolder()
     if (!ref || !cwd || !openRoot(cwd)) return post({ error: 'Ouvrez ce projet dans l’éditeur pour lire ce fichier.' })
     try {
@@ -77,38 +168,40 @@ function activate(context) {
     post({ error: 'Ce fichier est introuvable ou inaccessible dans ce projet.' })
   }
 
-  async function suggestFiles(query, request) {
+  async function suggestFiles(query: string, request: unknown): Promise<void> {
     const cwd = currentFolder()
     const root = cwd && openRoot(cwd)
-    if (!root) return post({ request, files: [], hint: 'Ouvrez ce projet dans l’éditeur pour rechercher ses fichiers.' })
+    if (!root || !cwd) return post({ request, files: [], hint: 'Ouvrez ce projet dans l’éditeur pour rechercher ses fichiers.' })
     if (typeof query !== 'string' || query.length > 2048) return
     if (!fileIndex || fileIndex.cwd !== cwd || Date.now() - fileIndex.time > 10000) {
       fileIndex = {
         cwd, time: Date.now(),
-        paths: workspace.findFiles(new vscode.RelativePattern(root, '**/*'), undefined, 30000)
+        paths: Promise.resolve(workspace.findFiles(new vscode.RelativePattern(root, '**/*'), undefined, 30000))
           .then(uris => projectFiles(cwd, uris))
       }
     }
-    let files
-    try { files = await fileIndex.paths }
+    const index = fileIndex
+    if (!index) return
+    let files: Set<string>
+    try { files = await index.paths }
     catch {
       fileIndex = undefined
       return post({ request, files: [], hint: 'Recherche de fichiers indisponible. Réessayez.' })
     }
-    if (currentFolder() !== cwd || !fileIndex) return
-    if (!fileIndex.folders) fileIndex.folders = new Set([...files].flatMap(path => {
+    if (currentFolder() !== cwd || fileIndex !== index) return
+    if (!index.folders) index.folders = new Set([...files].flatMap(path => {
       const parts = path.split('/')
       return parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join('/'))
     }))
     const part = query.toLowerCase().replaceAll('\\', '/').replace(/\/+$/, '')
-    const rank = path => basename(path).toLowerCase().startsWith(part) ? 0 : 1
-    const matches = [...[...files].map(path => ({ path })), ...[...fileIndex.folders].map(path => ({ path, folder: true }))] 
+    const rank = (path: string): number => basename(path).toLowerCase().startsWith(part) ? 0 : 1
+    const matches = [...[...files].map(path => ({ path })), ...[...(index.folders || [])].map(path => ({ path, folder: true }))] 
       .filter(item => item.path.toLowerCase().includes(part))
       .sort((a, b) => rank(a.path) - rank(b.path) || a.path.length - b.path.length || a.path.localeCompare(b.path))
     post({ request, files: matches.slice(0, 40).map(item => ({ ...item, absolute: Uri.joinPath(root, item.path).fsPath })) })
   }
 
-  function selection() {
+  function selection(): { name: string; text: string } | undefined {
     const editor = window.activeTextEditor
     if (!editor || editor.selection.isEmpty) {
       window.showInformationMessage(t('Sélectionnez du code dans l’éditeur.'))
@@ -123,7 +216,7 @@ function activate(context) {
     return { name, text: formatSelection(document, selection, name) }
   }
 
-  async function attach() {
+  async function attach(): Promise<void> {
     const attachment = selection()
     if (!attachment) return
     await commands.executeCommand('pluginDeep.chat.focus')
@@ -131,7 +224,7 @@ function activate(context) {
     else queuedAttachment = attachment
   }
 
-  async function deepaiLogin(autoOpen = true) {
+  async function deepaiLogin(autoOpen = true): Promise<unknown> {
     if (env.remoteName) {
       return window.showErrorMessage(t('Connexion DeepAI directe uniquement dans une fenêtre locale (pas en distant).'))
     }
@@ -154,16 +247,17 @@ function activate(context) {
         (account.username ? ' : ' + account.username : '') + ' — ' + t('clé enregistrée dans le stockage sécurisé de VS Code.'))
       post({ directAccount: account.username || '' })
       if (autoOpen) void openDirectPanel()
-    } catch (error) {
-      if (error?.code !== 'DEEPAI_AUTH_CANCELLED') {
-        window.showErrorMessage(t('Connexion directe à DeepAI impossible.') + (error?.message ? ' ' + error.message : ''))
+    } catch (error: unknown) {
+      const detail = error instanceof Error ? error as DirectError : undefined
+      if (detail?.code !== 'DEEPAI_AUTH_CANCELLED') {
+        window.showErrorMessage(t('Connexion directe à DeepAI impossible.') + (detail?.message ? ' ' + detail.message : ''))
       }
     } finally {
       if (directLogin === session) directLogin = undefined
     }
   }
 
-  async function deepaiStatus() {
+  async function deepaiStatus(): Promise<unknown> {
     const account = parseAccount(await context.secrets.get(DEEPAI_SECRET_KEY))
     if (!account) {
       const raw = await context.secrets.get(DEEPAI_SECRET_KEY)
@@ -177,7 +271,7 @@ function activate(context) {
       ' — ' + t('clé enregistrée dans le stockage sécurisé de VS Code.'))
   }
 
-  function clearDirectAccount() {
+  function clearDirectAccount(): void {
     directSession?.abort?.abort()
     directSession = undefined
     directClient?.setApiKey('')
@@ -185,7 +279,7 @@ function activate(context) {
     modelCatalog = undefined
   }
 
-  async function deepaiLogout() {
+  async function deepaiLogout(): Promise<unknown> {
     directLogin?.cancel()
     directLogin = undefined
     clearDirectAccount()
@@ -194,7 +288,7 @@ function activate(context) {
     return window.showInformationMessage(t('Compte DeepAI direct supprimé de PluginDeep.'))
   }
 
-  async function deepaiSwitchAccount() {
+  async function deepaiSwitchAccount(): Promise<unknown> {
     directLogin?.cancel()
     directLogin = undefined
     clearDirectAccount()
@@ -203,11 +297,11 @@ function activate(context) {
     return deepaiLogin()
   }
 
-  async function directAccount() {
+  async function directAccount(): Promise<DeepAIAccount | undefined> {
     return parseAccount(await context.secrets.get(DEEPAI_SECRET_KEY))
   }
 
-  async function ensureDirectClient() {
+  async function ensureDirectClient(): Promise<DeepAIClient | undefined> {
     let account = await directAccount()
     if (!account) {
       await deepaiLogin(false)
@@ -229,11 +323,12 @@ function activate(context) {
     return directClient
   }
 
-  function directErrorMessage(error) {
-    switch (error?.code) {
+  function directErrorMessage(error: unknown): string {
+    const detail = error && typeof error === 'object' ? error as DirectError : undefined
+    switch (detail?.code) {
       case 'social_login_required': return t('DeepAI exige un compte connecté via Google ou Apple pour l’inférence. Reconnectez-vous avec Google/Apple.')
       case 'network_bound': {
-        const refresh = error.refreshAt
+        const refresh = detail?.refreshAt
         if (refresh) return t('Quota réseau atteint. Renouvellement prévu le {date}.').replace('{date}', refresh.toLocaleString(locale))
         return t('Quota direct DeepAI atteint pour ce réseau. Réessayez plus tard.')
       }
@@ -248,9 +343,9 @@ function activate(context) {
       case 'auth_required': case 'invalid_api_key':
         return t('Session DeepAI directe invalide. Reconnectez-vous.')
     }
-    if (error?.status === 409 || error?.code === 'session_busy') return t('Une requête DeepAI est déjà en cours. Réessayez après sa fin.')
-    if (error?.status === 426) return t('Version DeepAI (lane) refusée. Mettez à jour PluginDeep.')
-    return error?.message || t('Requête DeepAI directe impossible.')
+    if (detail?.status === 409 || detail?.code === 'session_busy') return t('Une requête DeepAI est déjà en cours. Réessayez après sa fin.')
+    if (detail?.status === 426) return t('Version DeepAI (lane) refusée. Mettez à jour PluginDeep.')
+    return detail?.message || t('Requête DeepAI directe impossible.')
   }
 
   function directState() {
@@ -291,7 +386,7 @@ function activate(context) {
   }
 
   // Remplissage du contexte pour la jauge du webview (utilisé / fenêtre du modèle).
-  function contextUsage(session) {
+  function contextUsage(session: DirectSession | undefined): { used: number; window: number; total: number } | undefined {
     const model = session?.model
     const window = Number(model?.contextWindow)
     const used = Number(session?.lastUsageInput)
@@ -300,8 +395,8 @@ function activate(context) {
   }
 
   // Affichage lisible du coût Theos d'un modèle (theosPerRequest / theosPerSecond).
-  function theosCost(model) {
-    const perRequest = Number.parseFloat(model?.theosPerRequest)
+  function theosCost(model?: UpstreamModel): string | undefined {
+    const perRequest = Number.parseFloat(model?.theosPerRequest || '')
     const parts = []
     if (Number.isFinite(perRequest)) {
       parts.push(perRequest === 0 ? t('Gratuit') : `${perRequest} Theos/requête`)
@@ -316,7 +411,7 @@ function activate(context) {
     return parts.join(' · ') || undefined
   }
 
-  function modelCapabilities(model) {
+  function modelCapabilities(model: UpstreamModel): string {
     return [
       modelSupportsImages(model) && 'Vision', model.reasoning && 'Think',
       model.contextWindow && t('Contexte') + ' ' + model.contextWindow.toLocaleString(locale),
@@ -324,25 +419,27 @@ function activate(context) {
     ].filter(Boolean).join(' · ')
   }
 
-  async function loadModels(force) {
+  async function loadModels(force: boolean): Promise<UpstreamModel[]> {
+    if (!modelCatalog) throw new Error('Catalogue DeepAI non initialisé.')
     const { models, source } = await modelCatalog.get(force)
     if (source === 'stale') window.showWarningMessage(t('Catalogue indisponible. Dernière liste connue affichée.'))
     return applyFavoriteOrder(models, await favoriteModelIds())
   }
 
-  async function deepaiModels(panelOnly = false) {
+  async function deepaiModels(panelOnly = false): Promise<unknown> {
     const clientInstance = await ensureDirectClient()
     if (!clientInstance) return
     let models
     try {
       models = await loadModels(true)
-    } catch (error) {
+    } catch (error: unknown) {
       return window.showErrorMessage(directErrorMessage(error))
     }
     if (clientInstance !== directClient) return
     const session = directSession
     if (session?.model && !session.busy) {
-      const current = models.find(model => model.id === session.model.id)
+      const activeModel = session.model
+      const current = models.find(model => model.id === activeModel.id)
       session.models = models
       if (current) {
         session.model = current
@@ -372,13 +469,13 @@ function activate(context) {
     if (picked && session === directSession) setDirectModel({ model: picked.model.id })
   }
 
-  function maxStepsSetting() {
+  function maxStepsSetting(): number {
     const value = workspace.getConfiguration('pluginDeep').get('agent.maxSteps', 0)
     const number = Math.floor(Number(value))
     return Number.isFinite(number) && number > 0 ? number : 0
   }
 
-  function piAppendEntry(session, entry) {
+  function piAppendEntry(session: DirectSession, entry: PiEntry | undefined): void {
     if (!session.piFile || !entry) return
     session.piLastId = entry.id
     if (entry.type === 'message') (session.piMessageIds ||= []).push(entry.id)
@@ -388,8 +485,8 @@ function activate(context) {
       .catch(() => { session.piFile = undefined })
   }
 
-  async function piEnsureSession(session, root) {
-    if (!root || session.piFile) return
+  async function piEnsureSession(session: DirectSession, root: string | undefined): Promise<void> {
+    if (!root || !session.model || session.piFile) return
     try {
       const dir = piSessionsDir(root)
       await mkdir(dir, { recursive: true })
@@ -407,16 +504,17 @@ function activate(context) {
     } catch { session.piFile = undefined }
   }
 
-  function sameCwd(a, b) {
-    const norm = value => String(value || '').replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase()
+  function sameCwd(a: string | undefined, b: string | undefined): boolean {
+    const norm = (value: string | undefined): string => String(value || '').replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase()
     return norm(a) === norm(b)
   }
 
-  async function loadPiSessionFile(session, dir, name, cwd) {
+  async function loadPiSessionFile(session: DirectSession, dir: string, name: string, cwd: string | undefined): Promise<boolean> {
     const parsed = parsePiSession(await readFile(join(dir, name), 'utf8'))
     if (!parsed || (cwd && !sameCwd(parsed.cwd, cwd))) return false
     const model = session.models.find(entry => entry.id === parsed.modelId)
     if (model) session.model = model
+    if (!session.model) return false
     if (parsed.thinkingLevel &&
       effortsForModel(session.model).some(effort => effort.id === parsed.thinkingLevel)) {
       session.effortId = parsed.thinkingLevel
@@ -435,7 +533,8 @@ function activate(context) {
         id: id + ':' + index, name: 'Image ' + (index + 1)
       }))
       if (message.images?.length) (session.previewImages ||= new Map()).set(id, message.images)
-      const text = message.displayText ?? message.content
+      const text = typeof message.displayText === 'string' ? message.displayText :
+        typeof message.content === 'string' ? message.content : ''
       session.rows.push({
         id, role: message.role, text,
         markdownHtml: renderMarkdown(text, session.blocks, id, false),
@@ -450,23 +549,23 @@ function activate(context) {
     return true
   }
 
-  async function restorePiSession(session, cwd) {
+  async function restorePiSession(session: DirectSession, cwd: string | undefined): Promise<void> {
     if (!cwd) return
     try {
       const dir = piSessionsDir(cwd)
-      const names = (await readdir(dir)).filter(name => name.endsWith('.jsonl')).sort().reverse()
+      const names: string[] = (await readdir(dir)).filter((name: string) => name.endsWith('.jsonl')).sort().reverse()
       for (const name of names.slice(0, 3)) {
         if (await loadPiSessionFile(session, dir, name, cwd)) return
       }
     } catch { /* aucune session pi lisible : on repart de zéro */ }
   }
 
-  async function listPiSessions(cwd) {
+  async function listPiSessions(cwd: string | undefined): Promise<Array<{ id: string; title: string; updatedAt: string; selected: boolean; busy: boolean }>> {
     if (!cwd) return []
     const dir = piSessionsDir(cwd)
-    let names = []
-    try { names = (await readdir(dir)).filter(name => name.endsWith('.jsonl')) } catch { return [] }
-    const threads = []
+    let names: string[] = []
+    try { names = (await readdir(dir)).filter((name: string) => name.endsWith('.jsonl')) } catch { return [] }
+    const threads: Array<{ id: string; title: string; updatedAt: string; selected: boolean; busy: boolean }> = []
     for (const name of names) {
       try {
         const parsed = parsePiSession(await readFile(join(dir, name), 'utf8'))
@@ -485,33 +584,41 @@ function activate(context) {
     return threads.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   }
 
-  let desktopSettingsPromise
-  let desktopSettingsCache
-  let pluginSettingsCache
-  async function ensurePluginSettings() {
+  type DesktopSettings = Awaited<ReturnType<typeof loadDesktopSettings>>
+  let desktopSettingsPromise: Promise<DesktopSettings> | undefined
+  let desktopSettingsCache: DesktopSettings | undefined
+  let pluginSettingsCache: Record<string, unknown> | undefined
+  async function ensurePluginSettings(): Promise<Record<string, unknown>> {
     pluginSettingsCache ??= await loadPluginSettings()
     return pluginSettingsCache
   }
   void ensurePluginSettings()
-  function desktopSettings() {
+  function desktopSettings(): Promise<DesktopSettings> {
     desktopSettingsPromise ||= loadDesktopSettings()
       .then(settings => { desktopSettingsCache = settings; return settings })
-      .catch(() => { desktopSettingsCache = { client: {}, pi: {} }; return desktopSettingsCache })
+      .catch(() => {
+        desktopSettingsCache = {
+          client: { favorites: [], preferredModelIds: [], showSkillsInSlashMenu: true },
+          pi: { retry: { enabled: true, maxRetries: 0, baseDelayMs: 1000 }, compaction: {} }
+        }
+        return desktopSettingsCache
+      })
     return desktopSettingsPromise
   }
   void desktopSettings()
 
-  async function favoriteModelIds() {
+  async function favoriteModelIds(): Promise<string[]> {
     return (await desktopSettings()).client.favorites || []
   }
 
-  function applyFavoriteOrder(models, ids) {
+  function applyFavoriteOrder(models: UpstreamModel[], ids: string[]): UpstreamModel[] {
     if (!ids.length) return models
     const rank = new Map(ids.map((id, index) => [id, index]))
     return [...models].sort((a, b) => (rank.get(a.id) ?? ids.length) - (rank.get(b.id) ?? ids.length))
   }
 
-  function sessionSkills(session, root, profile) {
+  function sessionSkills(session: DirectSession, root: string | undefined, profile: Profile): Promise<SkillEntry[]> {
+    if (!root) return Promise.resolve([])
     const key = JSON.stringify([root, profile])
     if (!session.skillsCache || session.skillsKey !== key) {
       session.skillsKey = key
@@ -520,23 +627,23 @@ function activate(context) {
     return session.skillsCache
   }
 
-  function ensureMcpTools(root, profile) {
+  function ensureMcpTools(root: string | undefined, profile: Profile): Promise<McpConnection> {
     const key = JSON.stringify([root, profile, workspace.isTrusted])
     if (!mcpCatalogs.has(key)) {
       const pending = connectMcp({ cwd: root, profile, trusted: workspace.isTrusted })
-        .catch(() => ({ entries: new Map(), failed: ['MCP'], close: () => {} }))
+        .catch(() => ({ entries: new Map<string, McpToolEntry>(), failed: ['MCP'], close: async () => [] }))
       mcpCatalogs.set(key, pending)
     }
-    return mcpCatalogs.get(key)
+    return mcpCatalogs.get(key)!
   }
 
-  function closeAllMcp() {
+  function closeAllMcp(): Promise<PromiseSettledResult<unknown>[]> {
     const pending = [...mcpCatalogs.values()]
     mcpCatalogs.clear()
     return Promise.allSettled(pending.map(async promise => (await promise).close()))
   }
 
-  async function openDirectPanel() {
+  async function openDirectPanel(): Promise<unknown> {
     const clientInstance = await ensureDirectClient()
     if (!clientInstance) return
     if (directSession?.model) return commands.executeCommand('pluginDeep.chat.focus')
@@ -575,7 +682,7 @@ function activate(context) {
     post({ reset: true, connection: 'online', state: directState(), messages: directSession.rows })
   }
 
-  function setDirectModel(request) {
+  function setDirectModel(request: { model?: string; effort?: string } | undefined): void {
     const session = directSession
     if (!session?.models || !request || session.busy) return
     const model = session.models.find(entry => entry.id === request.model)
@@ -596,10 +703,11 @@ function activate(context) {
     post({ state: directState() })
   }
 
-  function stepFor(name, args, root) {
+  function stepFor(name: string, args: ToolArguments, root: string | undefined): Omit<ToolActivity, 'id' | 'runId' | 'ordinal'> {
     const base = { type: 'dynamic_tool', label: name, toolInput: JSON.stringify(args) }
-    const relPath = value => {
-      try { return resolveInside(root, value).rel } catch { return value }
+    const relPath = (value: unknown): string => {
+      if (!root) return String(value || '')
+      try { return resolveInside(root, value).rel } catch { return String(value || '') }
     }
     switch (name) {
       case 'read_file': return { ...base, type: 'read', toolIcon: 'read', readPath: relPath(args.path) }
@@ -613,13 +721,13 @@ function activate(context) {
   }
 
   // Détecte un modèle qui prétend ne pas voir l’image qui lui a été envoyée en data URL.
-  function deniedImage(text) {
+  function deniedImage(text: string): boolean {
     return /(ne\s+vois\s+pas|l['’]?impossible\s+de\s+voir|can(?:no|')t\s+see|don['’]?t\s+see|do\s+not\s+see|unable\s+to\s+see|not\s+able\s+to\s+see|je ne peux pas voir|impossible de lire)/i.test(String(text || '')) &&
       /(image|photo|screenshot|capture|pièce jointe|attachment)/i.test(String(text || ''))
   }
 
-  async function agentSystemPrompt(root, guidance, skills, profile) {
-    const context = await loadAgentsContext(root, { profile }).catch(() => '')
+  async function agentSystemPrompt(root: string | undefined, guidance: string, skills: SkillEntry[], profile: Profile): Promise<string> {
+    const context = root ? await loadAgentsContext(root, { profile }).catch(() => '') : ''
     return [
       'You are Plugin Deep, a coding agent. Answer briefly in the user’s language.',
       root ? `Workspace folder: ${root}.` : 'No workspace folder is open. File tools are unavailable.',
@@ -627,18 +735,18 @@ function activate(context) {
     ].filter(Boolean).join('\n\n')
   }
 
-  function summarizeTool(name, args) {
-    let parsed = args
+  function summarizeTool(name: string, args: unknown): string {
+    let parsed: ToolArguments = args && typeof args === 'object' && !Array.isArray(args) ? args as ToolArguments : {}
     if (typeof args === 'string') {
-      try { parsed = JSON.parse(args) } catch { parsed = {} }
+      try { parsed = JSON.parse(args) as ToolArguments } catch { parsed = {} }
     }
-    if (name === 'run_command' && parsed?.command) return '$ ' + parsed.command
-    if (parsed?.path) return `${name} ${parsed.path}`
+    if (name === 'run_command' && parsed.command) return '$ ' + parsed.command
+    if (parsed.path) return `${name} ${parsed.path}`
     return name
   }
 
-  async function approveTool(session, name, args) {
-    const kind = TOOL_KIND[name] || 'command'
+  async function approveTool(session: DirectSession, name: string, args: unknown): Promise<boolean> {
+    const kind = (TOOL_KIND as Record<string, 'read' | 'write' | 'command'>)[name] || 'command'
     if (kind === 'read') return true
     const mode = session.mode || pluginSettingsCache?.permissionMode || 'approval-required'
     if (mode === 'full-access') return true
@@ -652,9 +760,12 @@ function activate(context) {
     return answer === allow
   }
 
-  async function maybeCompact(session) {
+  async function maybeCompact(session: DirectSession): Promise<void> {
     try {
-      const limits = compactionFor((await desktopSettings()).pi, session.model?.id, session.model?.contextWindow)
+      const client = directClient
+      const model = session.model
+      if (!client || !model) return
+      const limits = compactionFor((await desktopSettings()).pi, model.id, model.contextWindow)
       if (!limits || !session.lastUsageInput || session.lastUsageInput < limits.triggerTokens) return
       const history = session.history
       if (history.length < 3) return
@@ -672,8 +783,8 @@ function activate(context) {
       const transcript = dropped.map(message =>
         (message.role === 'tool' ? 'outil' : message.role) + ': ' + String(message.content ?? '')
       ).join('\n').slice(0, 60000)
-      const result = await directClient.chat({
-        model: session.model, effort: undefined, signal: session.abort?.signal,
+      const result = await client.chat({
+        model, effort: undefined, signal: session.abort?.signal,
         messages: [{ role: 'user', content: 'Résume en français, de façon compacte mais fidèle (objectifs, décisions, fichiers modifiés, tâches restantes), cette conversation...\n\n' + transcript }]
       })
       const summary = String(result?.text || '').trim()
@@ -691,10 +802,10 @@ function activate(context) {
       session.lastUsageInput = undefined
       const id = randomBytes(16).toString('hex')
       const note = t('Contexte compacté.') + '\n\n' + summary
-      const row = {
+      const row: MessageRow = {
         id, role: 'assistant', text: note,
         markdownHtml: renderMarkdown(note, session.blocks, id, false),
-        model: session.model.name || session.model.id
+        model: model.name || model.id
       }
       session.rows.push(row)
       post({ messages: [row] })
@@ -702,7 +813,7 @@ function activate(context) {
   }
 
   // Pièce jointe du webview : data URL « data:image/png;base64,… » (10 Mo max).
-  function parseImageAttachment(value) {
+  function parseImageAttachment(value: unknown): Attachment[] {
     if (typeof value !== 'string') return []
     const match = value.match(/^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/)
     if (!match) return []
@@ -711,27 +822,30 @@ function activate(context) {
     return [{ name: 'Capture.' + match[1].split('/')[1], mimeType: match[1], data: match[2] }]
   }
 
-  function modelSupportsImages(model) {
+  function modelSupportsImages(model: UpstreamModel): boolean {
     return Array.isArray(model?.input) && model.input.includes('image')
   }
 
-  function findSessionImage(session, id) {
+  function findSessionImage(session: DirectSession | undefined, id: string): ImageAttachment | undefined {
     const [rowId, index] = String(id).split(':')
-    return session.previewImages?.get(rowId)?.[Number(index)]
+    return session?.previewImages?.get(rowId)?.[Number(index)]
   }
 
-  async function directSend(text, image) {
+  async function directSend(text: string, image?: string): Promise<void> {
     const session = directSession
-    if (!session?.model || session.busy || !text || !directClient) return
-    if (!session.models.includes(session.model)) return post({ error: t('Le modèle actif a été retiré du catalogue. Choisissez un autre modèle.') })
+    if (!session || !session.model || session.busy || !text || !directClient) return
+    const model = session.model
+    const client = directClient
+    if (!session.models.includes(model)) return post({ error: t('Le modèle actif a été retiré du catalogue. Choisissez un autre modèle.') })
     const images = image ? parseImageAttachment(image) : []
     if (image && !images.length) return post({ error: t('Image invalide. Formats acceptés : PNG, JPEG, WebP ou GIF, 10 Mo maximum.') })
-    if (images.length && !modelSupportsImages(session.model)) {
+    if (images.length && !modelSupportsImages(model)) {
       return post({ error: t('Ce modèle ne lit pas les images. Choisissez un modèle multimodal ou retirez l’image.') })
     }
     session.busy = true
     session.taskPaused = false
-    session.abort = new AbortController()
+    const abortController = new AbortController()
+    session.abort = abortController
     session.repeatCalls = new Map()
     const historyStart = session.history.length
     const rowsStart = session.rows.length
@@ -739,15 +853,15 @@ function activate(context) {
     session.turnId = turnId
     const turnStart = Date.now()
     const userId = randomBytes(16).toString('hex')
-    const userRow = {
+    const userRow: MessageRow = {
       id: userId, runId: turnId, role: 'user', text,
       markdownHtml: renderMarkdown(text, session.blocks, userId, false), sentAt: Date.now(),
       ...(images.length ? {
         images: images.map((item, index) => ({ id: userId + ':' + index, name: item.name }))
       } : {})
     }
-    let failure
-    let lastRow
+    let failure: string | undefined
+    let lastRow: MessageRow | undefined
     let stepOrdinal = 0
     let finishThink
     const stepLimit = maxStepsSetting()
@@ -758,7 +872,7 @@ function activate(context) {
       const userText = await expandSkillMentions(skills, text, profile)
       if (session !== directSession) return
       session.rows.push(userRow)
-      const apiImages = images.map(({ data, mimeType }) => ({ type: 'image', data, mimeType }))
+      const apiImages: ImageAttachment[] = images.map(({ data, mimeType }) => ({ data, mimeType }))
       if (apiImages.length) (session.previewImages ||= new Map()).set(userId, apiImages)
       session.history.push({ role: 'user', content: userText, displayText: text, ...(apiImages.length ? { images: apiImages } : {}) })
       post({ sent: true, state: directState(), messages: [userRow] })
@@ -767,11 +881,11 @@ function activate(context) {
       await maybeCompact(session)
       const [catalog, localTools] = await Promise.all([
         ensureMcpTools(root, profile),
-        root ? getToolContext() : { defs: [] }
+        root ? getToolContext() : { defs: [], guidance: '', files: new Map(), shell: undefined }
       ])
       const mcp = mcpTurn(catalog, text)
       const hasSkillTool = profile === 'dsh' && skills.some(skill => !skill.manual)
-      const apiMessages = [{ role: 'system', content: await agentSystemPrompt(root, localTools.guidance, skills, profile) }, ...session.history]
+      const apiMessages: ApiMessage[] = [{ role: 'system', content: await agentSystemPrompt(root, localTools.guidance, skills, profile) }, ...session.history]
       if (apiImages.length) {
         const last = apiMessages[apiMessages.length - 1]
         apiMessages[apiMessages.length - 1] = {
@@ -786,7 +900,7 @@ function activate(context) {
           const steer = session.steerText
           session.steerText = undefined
           const steerId = randomBytes(16).toString('hex')
-          const steerRow = {
+          const steerRow: MessageRow = {
             id: steerId, role: 'user', text: steer,
             markdownHtml: renderMarkdown(steer, session.blocks, steerId, false), sentAt: Date.now()
           }
@@ -798,9 +912,9 @@ function activate(context) {
           post({ messages: [steerRow] })
         }
         const assistantId = randomBytes(16).toString('hex')
-        const assistantRow = {
+        const assistantRow: MessageRow = {
           id: assistantId, role: 'assistant', text: '', markdownHtml: '', streaming: true,
-          model: session.model.name || session.model.id, runId: turnId
+          model: model.name || model.id, runId: turnId
         }
         session.rows.push(assistantRow)
         lastRow = assistantRow
@@ -810,15 +924,15 @@ function activate(context) {
         const effort = session.effortId
         const think = thinkActivity({
           id: assistantId + ':reasoning', runId: turnId,
-          effort: effort !== 'off' ? effortsForModel(session.model).find(level => level.id === effort)?.label : undefined,
+          effort: effort !== 'off' ? effortsForModel(model).find(level => level.id === effort)?.label : undefined,
           nextOrdinal: () => stepOrdinal++,
           emit: step => post({ activities: [step] })
         })
         finishThink = think.finish
-        const result = await directClient.chat({
-          model: session.model, effort, messages: apiMessages,
+        const result = await client.chat({
+          model, effort, messages: apiMessages,
           tools: [...localTools.defs, ...(hasSkillTool ? [skillTool] : []), ...mcp.defs], signal: session.abort.signal,
-          onReasoning: delta => think.preview(session.model.api === 'openai-responses' ? delta : undefined),
+          onReasoning: delta => think.preview(model.api === 'openai-responses' ? delta : undefined),
           onToolCall: () => think.finish(),
           onText: delta => {
             think.finish()
@@ -875,7 +989,7 @@ function activate(context) {
         }
         const toolCalls = calls.map(call => ({
           id: call.id || 'call_' + randomBytes(8).toString('hex'),
-          type: 'function',
+          type: 'function' as const,
           function: { name: call.name, arguments: call.arguments || '{}' }
         }))
         // Garde-fou anti-tournant : le même appel d'outil répété 3 fois dans le tour courant
@@ -890,17 +1004,19 @@ function activate(context) {
         }
         if (repeated) {
           // Rappel de la demande initiale : sans elle le modèle conclut qu’aucune tâche n’a été formulée.
-          const firstAsk = session.history.find(message =>
+          const firstAsk = session.history.find((message: ApiMessage) =>
             message.role === 'user' && typeof message.content === 'string' &&
             message.content.trim() && !message.content.startsWith(SUMMARY_PREFIX))
-          const original = firstAsk ? '\n' + t('Demande initiale de l’utilisateur :') + ' ' + (firstAsk.displayText ?? firstAsk.content).trim().slice(0, 600) : ''
+          const firstAskText = typeof firstAsk?.displayText === 'string' ? firstAsk.displayText :
+            typeof firstAsk?.content === 'string' ? firstAsk.content : ''
+          const original = firstAskText ? '\n' + t('Demande initiale de l’utilisateur :') + ' ' + firstAskText.trim().slice(0, 600) : ''
           apiMessages.push({
             role: 'user',
             content: t('Tu as répété le même appel d’outil sans résultat nouveau. Change d’approche : ne répète pas cet appel, utilise un autre outil ou des paramètres différents (par exemple list_files avec un pattern, ou search), puis continue jusqu’à accomplir la demande initiale.') + original
           })
           session.repeatCalls = new Map()
         }
-        const assistantMessage = { role: 'assistant', content: output, tool_calls: toolCalls }
+        const assistantMessage: ApiMessage = { role: 'assistant', content: output, tool_calls: toolCalls }
         if (result.reasoning) assistantMessage.reasoning_content = result.reasoning
         apiMessages.push(assistantMessage)
         session.history.push(assistantMessage)
@@ -913,9 +1029,9 @@ function activate(context) {
         }
         for (let i = 0; i < calls.length; i++) {
           const call = calls[i]
-          const args = JSON.parse(call.arguments || '{}')
+          const args = JSON.parse(call.arguments || '{}') as ToolArguments
           const ordinal = stepOrdinal++
-          const step = {
+          const step: ToolActivity = {
             id: turnId + ':' + ordinal, runId: turnId, ordinal,
             ...stepFor(call.name, args, root)
           }
@@ -924,10 +1040,10 @@ function activate(context) {
           }
           post({ activities: [{ ...step, status: 'running' }] })
           const toolStart = Date.now()
-          let content
+          let content: string
           let status = 'completed'
-          const extra = {}
-          if (session.abort.signal.aborted) {
+          const extra: Partial<ToolActivity> = {}
+          if (abortController.signal.aborted) {
             content = 'Interrompu par l’utilisateur.'
             status = 'interrupted'
           } else if (!await approveTool(session, call.name, args)) {
@@ -944,7 +1060,7 @@ function activate(context) {
               try { content = await remote.run(args, session.abort.signal) }
               catch { content = 'Erreur MCP : appel impossible sur ' + call.name }
             } else {
-              content = await executeTool(call.name, args, root, session.abort.signal, skills)
+              content = root ? await executeTool(call.name, args, root, abortController.signal, skills) : 'Erreur : aucun workspace ouvert.'
             }
             if (call.name === 'run_command') {
               const match = content.match(/^\[code (\S+)\]/)
@@ -963,14 +1079,14 @@ function activate(context) {
           if (session.piFile) {
             piAppendEntry(session, piToolResultEntry(session.piLastId, toolCalls[i].id, call.name, content, status !== 'completed', Date.now() - toolStart))
           }
-          const toolMessage = { role: 'tool', tool_call_id: toolCalls[i].id, content }
+          const toolMessage: ApiMessage = { role: 'tool', tool_call_id: toolCalls[i].id, content }
           apiMessages.push(toolMessage)
           session.history.push(toolMessage)
         }
         post({ messages: [{ ...assistantRow }] })
         if (stepLimit > 0 && round === stepLimit - 1) {
           const note = t('Limite d’étapes atteinte ({n}).').replace('{n}', String(stepLimit))
-          const noteRow = {
+          const noteRow: MessageRow = {
             id: randomBytes(16).toString('hex'), role: 'assistant', text: note,
             markdownHtml: renderMarkdown(note, session.blocks, turnId + 'note', false),
             model: session.model.name || session.model.id, runId: turnId, sentAt: Date.now()
@@ -988,7 +1104,8 @@ function activate(context) {
       }
     } catch (error) {
       if (session !== directSession) return
-      if (session.abort.signal.aborted || error?.name === 'AbortError') {
+      const aborted = error && typeof error === 'object' && (error as { name?: unknown }).name === 'AbortError'
+      if (session.abort?.signal.aborted || aborted) {
         finishThink?.('interrupted')
         if (lastRow) {
           lastRow.streaming = false
@@ -1009,11 +1126,11 @@ function activate(context) {
     else post({ state: directState(), durations: [[turnId, Date.now() - turnStart]] })
     if (!failure && !session.taskPaused && session.pendingQueue?.length) {
       const next = session.pendingQueue.shift()
-      return directSend(next.text)
+      if (next) return directSend(next.text)
     }
   }
 
-  async function receive(data) {
+  async function receive(data: WebviewMessage): Promise<unknown> {
     if (!data || typeof data.type !== 'string') return
     switch (data.type) {
       case 'ready': {
@@ -1041,7 +1158,7 @@ function activate(context) {
       case 'deepaiModels': return deepaiModels()
       case 'refreshModels': return deepaiModels(true)
       case 'checkModels':
-        if (directSession?.model && !directSession.busy && modelCatalog?.expires <= Date.now()) return deepaiModels(true)
+        if (directSession?.model && !directSession.busy && modelCatalog && modelCatalog.expires <= Date.now()) return deepaiModels(true)
         return
       case 'reconnect':
         if (directSession?.model) {
@@ -1058,15 +1175,22 @@ function activate(context) {
           id: data.text, dataUrl: 'data:' + image.mimeType + ';base64,' + image.data
         } })
       }
-      case 'model': return setDirectModel(data.text)
+      case 'model': {
+        if (!data.text || typeof data.text !== 'object' || Array.isArray(data.text)) return
+        return setDirectModel(data.text as { model?: string; effort?: string })
+      }
       case 'mode': {
         const session = directSession
-        if (!session?.model || session.busy || !DIRECT_MODES.includes(data.text) || session.mode === data.text) return
-        session.mode = data.text
-        pluginSettingsCache = await savePluginSettings({ permissionMode: data.text }) || pluginSettingsCache
+        if (!session?.model || session.busy || typeof data.text !== 'string' || !DIRECT_MODES.includes(data.text as DirectMode) || session.mode === data.text) return
+        const mode = data.text as DirectMode
+        session.mode = mode
+        pluginSettingsCache = await savePluginSettings({ permissionMode: mode }) || pluginSettingsCache
         return post({ state: directState() })
       }
-      case 'files': return suggestFiles(data.text, data.request)
+      case 'files': {
+        if (typeof data.text !== 'string') return
+        return suggestFiles(data.text, data.request)
+      }
       case 'openPath': {
         const cwd = currentFolder()
         const ref = cwd && (data.folder ? folderReference(cwd, data.text) : fileReference(cwd, data.text))
@@ -1077,7 +1201,8 @@ function activate(context) {
         const cwd = currentFolder()
         if (!Array.isArray(data.text) || data.text.length > 100 || !Number.isInteger(data.requestId)) return
         if (!cwd || !openRoot(cwd)) return post({ paths: [], requestId: data.requestId })
-        const paths = await Promise.all(data.text.map(async value => {
+        const values = data.text.filter((value): value is string => typeof value === 'string')
+        const paths = await Promise.all(values.map(async (value: string) => {
           if (/[\/]$/.test(value)) {
             const ref = folderReference(cwd, value)
             if (!ref) return
@@ -1101,7 +1226,8 @@ function activate(context) {
       }
       case 'copyBlock': case 'insertBlock': {
         if (!workspace.isTrusted || !Number.isInteger(data.index)) return
-        const text = directSession?.blocks.get(data.id)?.[data.index]
+        const text = typeof data.id === 'string' && typeof data.index === 'number'
+          ? directSession?.blocks.get(data.id)?.[data.index] : undefined
         if (!text) return
         if (data.type === 'copyBlock') await env.clipboard.writeText(text)
         else {
@@ -1115,10 +1241,10 @@ function activate(context) {
         return post({ blockDone: data.type, id: data.id, index: data.index })
       }
       case 'openStep': {
-        const rel = directSession?.stepPaths?.[data.id]
+        const rel = typeof data.id === 'string' ? directSession?.stepPaths?.[data.id] : undefined
         const cwd = currentFolder()
         const ref = cwd && rel && fileReference(cwd, rel)
-        if (ref) return openReference(ref, Boolean(ref.folder))
+        if (ref) return openReference(ref, Boolean('folder' in ref && ref.folder))
         return post({ error: 'Ce fichier est introuvable ou inaccessible dans ce projet.' })
       }
       case 'commands': {
@@ -1135,7 +1261,7 @@ function activate(context) {
       case 'link': {
         if (typeof data.text !== 'string' || data.text.length > 4096) return
         const ref = markdownFileLink(data.text)
-        if (ref) return openReference(ref, Boolean(ref.folder))
+        if (ref) return openReference(ref, Boolean('folder' in ref && ref.folder))
         let target
         try { target = Uri.parse(data.text) } catch { return }
         if (!['http', 'https', 'mailto'].includes(target.scheme)) return
@@ -1202,8 +1328,9 @@ function activate(context) {
         session.piMessageIds = []
         session.lastUsageInput = undefined
         session.turnId = undefined
-        if (DIRECT_MODES.includes(pluginSettingsCache?.permissionMode)) {
-          session.mode = pluginSettingsCache.permissionMode
+        const configuredMode = pluginSettingsCache?.permissionMode
+        if (typeof configuredMode === 'string' && DIRECT_MODES.includes(configuredMode as DirectMode)) {
+          session.mode = configuredMode as DirectMode
         }
         return post({ reset: true, state: directState(), messages: session.rows })
       }
@@ -1233,7 +1360,7 @@ function activate(context) {
         if (!cwd || typeof data.text !== 'string' || !/^[\w.-]+\.jsonl$/.test(data.text)) return
         const file = join(piSessionsDir(cwd), data.text)
         try { await unlink(file) } catch { return }
-        if (session?.piFile === file) {
+        if (session && session.piFile === file) {
           if (session.busy) session.abort?.abort()
           session.pendingQueue = []
           session.steerText = undefined
@@ -1271,7 +1398,8 @@ function activate(context) {
     }
   }
 
-  let viewReady = false, queuedAttachment
+  let viewReady = false
+  let queuedAttachment: { name: string; text: string } | undefined
   context.subscriptions.push({ dispose: disconnect }, window.registerWebviewViewProvider('pluginDeep.chat', {
     resolveWebviewView(current) {
       view = current
@@ -1279,8 +1407,8 @@ function activate(context) {
       const web = current.webview
       web.options = { enableScripts: true, localResourceRoots: [media] }
       const nonce = randomBytes(18).toString('base64')
-      const asset = name => web.asWebviewUri(Uri.joinPath(media, name)).toString()
-      const listener = web.onDidReceiveMessage(data => {
+      const asset = (name: string): string => web.asWebviewUri(Uri.joinPath(media, name)).toString()
+      const listener = web.onDidReceiveMessage((data: WebviewMessage) => {
         receive(data).catch(() => post({ error: 'Action refusée ou interrompue. Vérifiez la conversation avant de réessayer.' }))
       })
       current.onDidDispose(() => {

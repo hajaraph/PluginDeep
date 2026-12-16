@@ -9,7 +9,7 @@ const root = resolve(__dirname, '..')
 async function build() {
   mkdirSync(join(root, 'dist'), { recursive: true })
   await esbuild.build({
-    entryPoints: [join(root, 'src', 'extension.js')],
+    entryPoints: [join(root, 'src', 'extension.ts')],
     bundle: true,
     platform: 'node',
     format: 'cjs',

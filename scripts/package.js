@@ -18,7 +18,6 @@ if (!npmCli) {
 }
 
 async function packageExtension() {
-  await require('./build')()
   const args = [
     npmCli, 'exec', '--yes', '--package=@vscode/vsce@3', '--',
     'vsce', 'package', '--out', 'dist/plugin-deep-' + manifest.version + '.vsix'

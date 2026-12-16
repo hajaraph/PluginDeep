@@ -4,7 +4,7 @@ const { mkdtemp, mkdir, rm, writeFile } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { createServer } = require('node:http')
 const { join } = require('node:path')
-const { McpClient, expandEnvVars, formatMcpResult, mcpFunctionName, parseMcpConfig, loadMcpServers, connectMcp, mcpTurn } = require('../../src/agent/mcp-client.js')
+const { McpClient, expandEnvVars, formatMcpResult, mcpFunctionName, parseMcpConfig, loadMcpServers, connectMcp, mcpTurn } = require('../../src/agent/mcp-client.ts')
 
 test('parseMcpConfig accepte stdio et HTTP et ignore les serveurs désactivés', () => {
   const defs = parseMcpConfig({

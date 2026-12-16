@@ -10,7 +10,7 @@ function pluginSettingsFile() {
   return join(homedir(), '.deepai-code', 'userdata', 'plugin-deep', 'settings.json')
 }
 
-async function loadPluginSettings(file = pluginSettingsFile()) {
+async function loadPluginSettings(file: string = pluginSettingsFile()): Promise<Record<string, unknown>> {
   try {
     const raw = JSON.parse(await readFile(file, 'utf8'))
     return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
@@ -19,7 +19,7 @@ async function loadPluginSettings(file = pluginSettingsFile()) {
   }
 }
 
-async function savePluginSettings(patch, file = pluginSettingsFile()) {
+async function savePluginSettings(patch: Record<string, unknown>, file: string = pluginSettingsFile()): Promise<Record<string, unknown> | null> {
   try {
     const current = await loadPluginSettings(file)
     const next = { ...current, ...patch }
@@ -31,4 +31,4 @@ async function savePluginSettings(patch, file = pluginSettingsFile()) {
   }
 }
 
-module.exports = { pluginSettingsFile, loadPluginSettings, savePluginSettings }
+export { pluginSettingsFile, loadPluginSettings, savePluginSettings }

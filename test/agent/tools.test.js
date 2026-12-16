@@ -3,7 +3,7 @@ const { mkdtemp, mkdir, readFile, rm, writeFile } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { test } = require('node:test')
-const { getToolContext, detectTools, executeTool, resolveInside, readableOutside } = require('../../src/agent/tools.js')
+const { getToolContext, detectTools, executeTool, resolveInside, readableOutside } = require('../../src/agent/tools.ts')
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'plugindeep-tools-'))

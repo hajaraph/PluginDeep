@@ -1,8 +1,17 @@
 const { basename, relative, isAbsolute, join, sep } = require('node:path')
 const { realpath, stat } = require('node:fs/promises')
+import type { Uri } from 'vscode'
 
-function projectFiles(root, uris) {
-  const files = new Set()
+export interface FileReference {
+  path: string
+  line?: number
+  folder?: true
+}
+
+type FileUri = Pick<Uri, 'scheme' | 'fsPath'>
+
+function projectFiles(root: string, uris: readonly FileUri[]): Set<string> {
+  const files = new Set<string>()
   for (const uri of uris) {
     if (uri.scheme !== 'file') continue
     const path = relative(root, uri.fsPath).replaceAll('\\', '/')
@@ -13,7 +22,7 @@ function projectFiles(root, uris) {
   return files
 }
 
-function fileReference(root, value) {
+function fileReference(root: string | undefined, value: unknown): FileReference | undefined {
   if (!root || typeof value !== 'string' || value.length > 2048) return
   const suffix = value.match(/(?:#L|:)([1-9]\d{0,6})(?:-L?\d+|:\d+)?$/i)
   let path = value.slice(0, suffix?.index).replaceAll('\\', '/')
@@ -22,15 +31,15 @@ function fileReference(root, value) {
   else if (path.split('/')[0].toLowerCase() === basename(root).toLowerCase()) path = path.slice(basename(root).length + 1)
   path = path.replace(/^\.\//, '')
   if (!path || path.includes(':') || !projectFiles(root, [{ scheme: 'file', fsPath: join(root, path) }]).has(path)) return
-  return { path, line: suffix ? Number(suffix[1]) : undefined }
+  return { path, ...(suffix ? { line: Number(suffix[1]) } : {}) }
 }
 
-function folderReference(root, value) {
+function folderReference(root: string | undefined, value: unknown): FileReference | undefined {
   const ref = fileReference(root, typeof value === 'string' ? value.replace(/[\\/]$/, '') : value)
-  return ref && !ref.line && { ...ref, folder: true }
+  return ref && !ref.line ? { ...ref, folder: true } : undefined
 }
 
-async function resolveFolderMention(root, path) {
+async function resolveFolderMention(root: string, path: string): Promise<string | undefined> {
   const ref = folderReference(root, path)
   if (!ref) return
   const [base, target] = await Promise.all([realpath(root), realpath(join(root, ref.path))])
@@ -39,7 +48,7 @@ async function resolveFolderMention(root, path) {
   if (projectFiles(base, [{ scheme: 'file', fsPath: target }]).size && (await stat(target)).isDirectory()) return target
 }
 
-async function resolveMention(root, path, direct = false) {
+async function resolveMention(root: string, path: string, direct = false): Promise<string | undefined> {
   if (typeof path !== 'string' || /[:\\\x00-\x1f]/.test(path)) return
   const file = { scheme: 'file', fsPath: join(root, path) }
   if (!projectFiles(root, [file]).has(path)) return
@@ -48,4 +57,4 @@ async function resolveMention(root, path, direct = false) {
   if (projectFiles(base, [{ scheme: 'file', fsPath: target }]).size && (await stat(target)).isFile()) return target
 }
 
-module.exports = { projectFiles, fileReference, folderReference, resolveFolderMention, resolveMention }
+export { projectFiles, fileReference, folderReference, resolveFolderMention, resolveMention }

@@ -1,5 +1,26 @@
-const http = require('node:http')
+import http = require('node:http')
 const { createHash, randomBytes, timingSafeEqual } = require('node:crypto')
+
+export interface DeepAIAccount {
+  apiKey: string
+  username: string
+  isPro: boolean
+  obtainedAt: string
+}
+
+interface AuthOptions {
+  fetch?: typeof fetch
+  codeVerifier?: string
+  env?: NodeJS.ProcessEnv
+  signal?: AbortSignal
+  timeoutMs?: number
+}
+
+export interface SignInSession {
+  ready: Promise<string>
+  wait(): Promise<DeepAIAccount>
+  cancel(): void
+}
 
 const ORIGIN = 'https://api.deepai.org'
 const MODEL_BASE = '/deepai_code'
@@ -8,7 +29,7 @@ const PATH_EXCHANGE = '/desktop_auth/exchange/'
 const LOGIN_TTL_MS = 10 * 60 * 1000
 const DEEPAI_SECRET_KEY = 'pluginDeep.deepai.account'
 
-function upstreamOrigin(env = process.env) {
+function upstreamOrigin(env: NodeJS.ProcessEnv = process.env): string {
   const override = (env.DEEPAI_API_ORIGIN || '').trim().replace(/\/+$/, '')
   if (override) {
     try {
@@ -19,20 +40,20 @@ function upstreamOrigin(env = process.env) {
   return ORIGIN
 }
 
-function modelUrl(path, env = process.env) {
+function modelUrl(path: string, env: NodeJS.ProcessEnv = process.env): string {
   return upstreamOrigin(env) + MODEL_BASE + path
 }
 
-function safeEqual(a, b) {
+function safeEqual(a: unknown, b: unknown): boolean {
   const left = Buffer.from(String(a))
   const right = Buffer.from(String(b))
   return left.length === right.length && timingSafeEqual(left, right)
 }
 
-function parseAccount(raw) {
+function parseAccount(raw: string | undefined): DeepAIAccount | undefined {
   if (!raw) return undefined
   try {
-    const parsed = JSON.parse(raw)
+    const parsed = JSON.parse(raw) as Record<string, unknown>
     if (typeof parsed?.apiKey !== 'string' || !parsed.apiKey.trim()) return undefined
     return {
       apiKey: parsed.apiKey.trim(),
@@ -45,11 +66,11 @@ function parseAccount(raw) {
   }
 }
 
-function codeChallenge(verifier) {
+function codeChallenge(verifier: string): string {
   return createHash('sha256').update(verifier, 'ascii').digest('base64url')
 }
 
-async function exchangeCode(code, options = {}) {
+async function exchangeCode(code: string, options: AuthOptions = {}): Promise<DeepAIAccount> {
   const fetchImpl = options.fetch || fetch
   const verifier = typeof options.codeVerifier === 'string' && options.codeVerifier ? options.codeVerifier : undefined
   const body = verifier ? { code, code_verifier: verifier } : { code }
@@ -72,7 +93,7 @@ async function exchangeCode(code, options = {}) {
   }
   let payload
   try {
-    payload = JSON.parse(text)
+    payload = JSON.parse(text) as Record<string, unknown>
   } catch {
     throw new Error('Réponse imprévue lors de la connexion DeepAI.')
   }
@@ -87,20 +108,20 @@ async function exchangeCode(code, options = {}) {
   }
 }
 
-function startDeepAISignIn(options = {}) {
+function startDeepAISignIn(options: AuthOptions = {}): SignInSession {
   const state = randomBytes(32).toString('hex')
   const verifier = randomBytes(32).toString('base64url')
   const challenge = codeChallenge(verifier)
   const timeoutMs = options.timeoutMs ?? LOGIN_TTL_MS
-  let server
+  let server: http.Server | undefined
   let finished = false
-  let timer
-  let settle = () => {}
-  let fail = () => {}
-  const done = new Promise((resolve, reject) => { settle = resolve; fail = reject })
+  let timer: NodeJS.Timeout | undefined
+  let settle: (account: DeepAIAccount) => void = () => {}
+  let fail: (error: Error) => void = () => {}
+  const done = new Promise<DeepAIAccount>((resolve, reject) => { settle = resolve; fail = reject })
   done.catch(() => {})
 
-  const finish = action => {
+  const finish = (action: () => void): void => {
     if (finished) return
     finished = true
     clearTimeout(timer)
@@ -108,8 +129,8 @@ function startDeepAISignIn(options = {}) {
     action()
   }
 
-  const ready = new Promise((resolve, reject) => {
-    server = http.createServer((request, response) => {
+  const ready = new Promise<string>((resolve, reject) => {
+    const callbackServer = http.createServer((request, response) => {
       let url
       try {
         url = new URL(request.url || '/', 'http://127.0.0.1')
@@ -141,9 +162,10 @@ function startDeepAISignIn(options = {}) {
           finish(() => fail(error instanceof Error ? error : new Error(String(error))))
         })
     })
-    server.on('error', reject)
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address()
+    server = callbackServer
+    callbackServer.on('error', reject)
+    callbackServer.listen(0, '127.0.0.1', () => {
+      const address = callbackServer.address()
       if (address && typeof address === 'object') {
         const params = new URLSearchParams({
           state, port: String(address.port),
@@ -168,7 +190,7 @@ function startDeepAISignIn(options = {}) {
   }
 }
 
-module.exports = {
+export {
   DEEPAI_SECRET_KEY,
   LOGIN_TTL_MS,
   PATH_EXCHANGE,

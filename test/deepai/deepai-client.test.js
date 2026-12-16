@@ -4,7 +4,7 @@ const { createHash } = require('node:crypto')
 const {
   DeepAIClient, defaultEffort, detectMachineFingerprint, effortsForModel,
   isFreeModel, laneCandidates, machineFingerprint
-} = require('../../src/deepai/deepai-client.js')
+} = require('../../src/deepai/deepai-client.ts')
 
 const NONCE = 'a'.repeat(32)
 

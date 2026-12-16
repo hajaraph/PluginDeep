@@ -1,6 +1,6 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { ModelCatalog } = require('../../src/deepai/model-catalog.js')
+const { ModelCatalog } = require('../../src/deepai/model-catalog.ts')
 
 test('catalogue partagé entre lectures simultanées, expiration et actualisation manuelle', async () => {
   let requests = 0

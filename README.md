@@ -16,16 +16,16 @@ The **DeepAI direct** button opens browser sign-in and saves the account key in 
 
 ## Project layout
 
-- `src/extension.js` is the VS Code activation entry point.
+- `src/extension.ts` is the VS Code activation entry point.
 - `src/agent/` contains tool execution, MCP, skills, session history and task activity.
 - `src/deepai/` contains authentication, API requests and the model catalog.
 - `src/config/` reads Desktop and PluginDeep settings.
 - `src/shared/` contains file references, Markdown and shared helpers.
 - `media/` holds the webview and its static assets. `test/` mirrors the source areas.
 
-This project uses CommonJS JavaScript and Node's built-in test runner. The repository does not record why TypeScript was not chosen. JavaScript let VS Code load the extension without a type-compilation step when the project began. The current esbuild step bundles dependencies for distribution; it does not add type checking. TypeScript could now catch mistakes in VS Code API calls and shared session data. A migration should include @types/vscode, a separate tsc --noEmit check, and an explicit build output. The current source remains JavaScript while the runtime bundle stays compatible with VS Code.
+The source is TypeScript and the runtime bundle uses CommonJS for VS Code. The repository does not record why the project started in JavaScript. Directly loading JavaScript avoided a compiler step early on. Now, tsc checks the source types and esbuild bundles it for distribution. The VS Code API types are pinned to the declared minimum editor version. Tests remain JavaScript and use tsx to load the TypeScript modules.
 
-Run npm run compile to create the runtime bundle, npm test to run the tests, or npm run package to build and package a VSIX in dist/.
+Run npm run typecheck to check types, npm run compile to typecheck and create the runtime bundle, npm test to run the tests, or npm run package to build and package a VSIX in dist/.
 
 ### Live activity and models
 

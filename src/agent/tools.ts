@@ -1,7 +1,13 @@
 const { execFile } = require('node:child_process')
 const { access, constants, readFile, writeFile, mkdir, readdir, stat, realpath } = require('node:fs/promises')
 const { dirname, isAbsolute, join, normalize, relative, posix, win32 } = require('node:path')
-const { projectFiles } = require('../shared/composer.js')
+const { projectFiles } = require('../shared/composer.ts')
+import type { ToolDefinition } from '../types.ts'
+
+type ShellName = 'powershell' | 'pwsh' | 'cmd' | 'bash' | 'sh' | 'zsh' | 'fish'
+type ToolArgs = Record<string, unknown>
+interface SkillReference { path: string }
+export interface ToolContext { defs: ToolDefinition[]; guidance: string; files: Map<ShellName, string>; shell?: ShellName }
 
 const MAX_READ_LINES = 200
 const MAX_CHARS = 12000
@@ -12,9 +18,9 @@ const MAX_SCAN = 20000
 const TOOL_KIND = {
   read_file: 'read', list_files: 'read', search: 'read', skill: 'read', tool_search: 'read',
   write_file: 'write', edit_file: 'write', run_command: 'command'
-}
+} as const
 
-const FILE_TOOLS = [
+const FILE_TOOLS: ToolDefinition[] = [
   {
     type: 'function',
     function: {
@@ -94,7 +100,7 @@ const FILE_TOOLS = [
   }
 ]
 
-function commandDefinition(host, shell, available) {
+function commandDefinition(host: string, shell: ShellName, available: ShellName[]): ToolDefinition {
   return {
     type: 'function',
     function: {
@@ -117,7 +123,7 @@ function commandDefinition(host, shell, available) {
   }
 }
 
-function readableOutside(root, target) {
+function readableOutside(root: string, target: string): boolean {
   const normalized = normalize(target).replaceAll('\\', '/').toLowerCase()
   const rel = relative(root, target).replaceAll('\\', '/')
   if (!rel || rel === '..' || rel.startsWith('../') || isAbsolute(rel)) {
@@ -126,7 +132,7 @@ function readableOutside(root, target) {
   return false
 }
 
-const ARG_ALIASES = {
+const ARG_ALIASES: Record<string, Record<string, string>> = {
   read_file: {
     file_path: 'path', filePath: 'path', filename: 'path', file: 'path',
     start_line: 'offset', start: 'offset', max_lines: 'limit', lines: 'limit'
@@ -152,11 +158,11 @@ const ARG_ALIASES = {
 
 // Les modèles confondent parfois les noms de paramètres entre outils
 // (file_path vs path, old_string vs old_text). On normalise avant validation.
-function normalizeArgs(name, args) {
+function normalizeArgs(name: string, args: unknown): ToolArgs {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return {}
   const aliases = ARG_ALIASES[name]
-  if (!aliases) return args
-  const out = { ...args }
+  if (!aliases) return args as ToolArgs
+  const out: ToolArgs = { ...args }
   for (const [alias, canonical] of Object.entries(aliases)) {
     if (out[canonical] === undefined && out[alias] !== undefined) out[canonical] = out[alias]
     delete out[alias]
@@ -164,7 +170,7 @@ function normalizeArgs(name, args) {
   return out
 }
 
-function resolveInside(root, value) {
+function resolveInside(root: string, value: unknown): { target: string; rel: string } {
   if (typeof value !== 'string' || !value.trim()) throw new Error('Chemin manquant.')
   const target = isAbsolute(value) ? normalize(value) : join(root, value)
   const rel = relative(root, target).replaceAll('\\', '/')
@@ -180,18 +186,19 @@ function resolveInside(root, value) {
   return { target, rel }
 }
 
-function cap(text, max = MAX_CHARS) {
+function cap(text: string, max = MAX_CHARS): string {
   if (text.length <= max) return text
   const head = Math.floor(max * 0.7)
   const tail = max - head
   return text.slice(0, head) + `\n…[tronqué, ${text.length} caractères au total]…\n` + text.slice(-tail)
 }
 
-async function workspaceFiles(root) {
-  const found = []
-  const stack = [root]
+async function workspaceFiles(root: string): Promise<string[]> {
+  const found: string[] = []
+  const stack: string[] = [root]
   while (stack.length && found.length < MAX_SCAN) {
     const dir = stack.pop()
+    if (!dir) continue
     let entries
     try { entries = await readdir(dir, { withFileTypes: true }) } catch { continue }
     for (const entry of entries) {
@@ -207,16 +214,16 @@ async function workspaceFiles(root) {
   return [...projectFiles(root, uris)].sort()
 }
 
-function globToRegExp(pattern) {
-  const escaped = pattern.split(/(\*\*\/|\*\*|\*)/).map(token => {
+function globToRegExp(pattern: string): RegExp {
+  const escaped = pattern.split(/(\*\*\/|\*\*|\*)/).map((token: string) => {
     if (token === '**/' || token === '**') return '.*'
     if (token === '*') return '[^/]*'
-    return token.split('').map(c => '.*+?^${}()|[]\\'.includes(c) ? '\\' + c : c).join('')
+    return token.split('').map((c: string) => '.*+?^${}()|[]\\'.includes(c) ? '\\' + c : c).join('')
   }).join('')
   return new RegExp('^' + escaped + '$')
 }
 
-async function skillResource(target, skills) {
+async function skillResource(target: string, skills: SkillReference[]): Promise<string | undefined> {
   for (const skill of skills) {
     const dir = dirname(skill.path)
     const rel = relative(dir, target)
@@ -226,7 +233,7 @@ async function skillResource(target, skills) {
   }
 }
 
-async function readFileTool(args, root, skills) {
+async function readFileTool(args: ToolArgs, root: string, skills: SkillReference[]): Promise<string> {
   let target, rel
   if (typeof args.path === 'string' && isAbsolute(args.path)) {
     const normalized = normalize(args.path)
@@ -255,8 +262,8 @@ async function readFileTool(args, root, skills) {
   const text = await readFile(target, 'utf8')
   if (text.includes('\0')) throw new Error('Fichier binaire : ' + rel)
   const lines = text.split(/\r?\n/)
-  const offset = Math.max(1, Math.floor(args.offset) || 1)
-  const limit = Math.min(500, Math.max(1, Math.floor(args.limit) || MAX_READ_LINES))
+  const offset = Math.max(1, Math.floor(Number(args.offset)) || 1)
+  const limit = Math.min(500, Math.max(1, Math.floor(Number(args.limit)) || MAX_READ_LINES))
   const slice = lines.slice(offset - 1, offset - 1 + limit)
   let out = ''
   for (let i = 0; i < slice.length; i++) {
@@ -271,7 +278,7 @@ async function readFileTool(args, root, skills) {
   return `[${rel}]\n` + out.trimEnd() + note
 }
 
-async function writeFileTool(args, root) {
+async function writeFileTool(args: ToolArgs, root: string): Promise<string> {
   const { target, rel } = resolveInside(root, args.path)
   if (typeof args.content !== 'string') throw new Error('Contenu manquant.')
   await mkdir(join(target, '..'), { recursive: true })
@@ -279,7 +286,7 @@ async function writeFileTool(args, root) {
   return `Écrit ${rel} (${Buffer.byteLength(args.content, 'utf8')} octets).`
 }
 
-async function editFileTool(args, root) {
+async function editFileTool(args: ToolArgs, root: string): Promise<string> {
   const { target, rel } = resolveInside(root, args.path)
   if (typeof args.old_text !== 'string' || !args.old_text) throw new Error('old_text manquant.')
   if (typeof args.new_text !== 'string') throw new Error('new_text manquant.')
@@ -306,7 +313,7 @@ async function editFileTool(args, root) {
   return `Modifié ${rel} (1 remplacement).`
 }
 
-async function listFilesTool(args, root) {
+async function listFilesTool(args: ToolArgs, root: string): Promise<string> {
   let files = await workspaceFiles(root)
   if (args.path) {
     const { rel } = resolveInside(root, args.path)
@@ -323,7 +330,7 @@ async function listFilesTool(args, root) {
     (total ? '' : 'Aucun fichier.')
 }
 
-async function searchTool(args, root) {
+async function searchTool(args: ToolArgs, root: string): Promise<string> {
   if (typeof args.query !== 'string' || !args.query) throw new Error('Requête manquante.')
   let regex
   try { regex = new RegExp(args.query) } catch { regex = null }
@@ -353,7 +360,7 @@ async function searchTool(args, root) {
   return matches.length ? matches.join('\n') : 'Aucun résultat.'
 }
 
-const SHELL_ARGS = {
+const SHELL_ARGS: Record<ShellName, (command: string) => string[]> = {
   powershell: command => ['-NoProfile', '-NonInteractive', '-Command', command],
   pwsh: command => ['-NoProfile', '-NonInteractive', '-Command', command],
   // Avec /s /c, cmd retire les guillemets externes et préserve ceux de la commande.
@@ -363,23 +370,23 @@ const SHELL_ARGS = {
   zsh: command => ['-c', command],
   fish: command => ['-c', command]
 }
-const SHELLS = Object.keys(SHELL_ARGS)
+const SHELLS: ShellName[] = Object.keys(SHELL_ARGS) as ShellName[]
 
-async function isExecutable(file) {
+async function isExecutable(file: string): Promise<boolean> {
   try {
     await access(file, constants.X_OK)
     return (await stat(file)).isFile()
   } catch { return false }
 }
 
-async function detectTools(platform, env, executable = isExecutable) {
+async function detectTools(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, executable: (file: string) => Promise<boolean> = isExecutable): Promise<ToolContext> {
   const win = platform === 'win32'
   const path = win ? win32 : posix
   const dirs = (env.PATH || '').split(path.delimiter)
   const system = path.join(env.SystemRoot || 'C:\\Windows', 'System32')
   const programs = [env.ProgramFiles, env['ProgramFiles(x86)']].filter(Boolean)
   const gitBins = programs.flatMap(base => [path.join(base, 'Git', 'bin'), path.join(base, 'Git', 'usr', 'bin')])
-  const preferred = win ? {
+  const preferred: Partial<Record<ShellName, string[]>> = win ? {
     powershell: [path.join(system, 'WindowsPowerShell', 'v1.0')],
     pwsh: programs.map(base => path.join(base, 'PowerShell', '7')),
     cmd: [system],
@@ -387,7 +394,7 @@ async function detectTools(platform, env, executable = isExecutable) {
     sh: gitBins
   } : {}
 
-  const files = new Map()
+  const files = new Map<ShellName, string>()
   await Promise.all(SHELLS.map(async shell => {
     if (!win && shell === 'cmd') return
     const locations = win ? (preferred[shell] || []) : ['/bin', '/usr/bin']
@@ -403,12 +410,12 @@ async function detectTools(platform, env, executable = isExecutable) {
     }
   }))
 
-  const available = SHELLS.filter(name => files.has(name))
-  const priority = win ? ['powershell', 'pwsh', 'cmd'] :
+  const available: ShellName[] = SHELLS.filter(name => files.has(name))
+  const priority: ShellName[] = win ? ['powershell', 'pwsh', 'cmd'] :
     platform === 'darwin' ? ['zsh', 'sh', 'bash'] : ['bash', 'sh', 'zsh']
   const shell = priority.find(name => files.has(name)) || available[0]
-  const host = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' }[platform] || platform
-  const defs = [...FILE_TOOLS]
+  const host = ({ win32: 'Windows', darwin: 'macOS', linux: 'Linux' } as Record<string, string>)[platform] || platform
+  const defs: ToolDefinition[] = [...FILE_TOOLS]
   let guidance
   if (shell) {
     defs.push(commandDefinition(host, shell, available))
@@ -422,7 +429,7 @@ async function detectTools(platform, env, executable = isExecutable) {
   return { defs, guidance, files, shell }
 }
 
-function commandSyntax(shell, platform) {
+function commandSyntax(shell: ShellName, platform: string): string {
   if (shell === 'powershell' || shell === 'pwsh') {
     const npm = platform === 'win32' ? 'npm.cmd' : 'npm'
     return `Use PowerShell syntax, e.g. $env:CI = "true"; ${npm} test. Avoid &&, ||, export and /dev/null. Run dependent commands separately and check exit codes.`
@@ -434,31 +441,34 @@ function commandSyntax(shell, platform) {
     (platform === 'darwin' ? 'Use macOS BSD options. Do not assume GNU tools.' : '')
 }
 
-let toolsPromise
+let toolsPromise: Promise<ToolContext> | undefined
 function getToolContext() {
   return toolsPromise ??= detectTools(process.platform, process.env)
 }
 
-function normalizeShell(value, { shell, files }) {
+function normalizeShell(value: unknown, { shell, files }: ToolContext): ShellName {
+  if (!shell) throw new Error('Aucun shell disponible.')
   const key = typeof value === 'string' ? value.trim().toLowerCase() : ''
   if (value == null || (typeof value === 'string' && (!key || key === 'auto'))) return shell
   const name = key === 'ps' ? 'powershell' : key.replace(/\.exe$/, '')
-  if (!SHELLS.includes(name)) throw new Error(`shell inconnu. Shells disponibles : auto, ${[...files.keys()].join(', ')}.`)
-  if (!files.has(name)) throw new Error(`shell "${name}" indisponible. Utilisez auto (${shell}) avec la syntaxe adaptée.`)
-  return name
+  if (!SHELLS.includes(name as ShellName)) throw new Error(`shell inconnu. Shells disponibles : auto, ${[...files.keys()].join(', ')}.`)
+  if (!files.has(name as ShellName)) throw new Error(`shell "${name}" indisponible. Utilisez auto (${shell}) avec la syntaxe adaptée.`)
+  return name as ShellName
 }
 
-async function runCommandTool(args, root, signal) {
-  if (typeof args.command !== 'string' || !args.command.trim()) return 'Erreur (run_command) : commande manquante.'
+async function runCommandTool(args: ToolArgs, root: string, signal?: AbortSignal): Promise<string> {
+  const command = args.command
+  if (typeof command !== 'string' || !command.trim()) return 'Erreur (run_command) : commande manquante.'
   const context = await getToolContext()
   if (!context.shell) return 'Erreur (run_command) : aucun shell disponible.'
   const shell = normalizeShell(args.shell, context)
   if (signal?.aborted) return '[code ABORTED] (annulé)'
-  const timeout = Math.min(600, Math.max(1, Math.floor(args.timeout) || 120)) * 1000
-  const options = { cwd: root, timeout, signal, windowsHide: true, windowsVerbatimArguments: shell === 'cmd', maxBuffer: 1024 * 1024 }
+  const timeout = Math.min(600, Math.max(1, Math.floor(Number(args.timeout)) || 120)) * 1000
+  const options = { cwd: root, timeout, signal, windowsHide: true, windowsVerbatimArguments: shell === 'cmd', maxBuffer: 1024 * 1024, encoding: 'utf8' as const }
   const file = context.files.get(shell)
-  const { error, stdout, stderr } = await new Promise(resolve => {
-    execFile(file, SHELL_ARGS[shell](args.command), options, (error, stdout, stderr) => resolve({ error, stdout, stderr }))
+  if (!file) return `Erreur (run_command) : shell "${shell}" indisponible.`
+  const { error, stdout, stderr } = await new Promise<{ error: (NodeJS.ErrnoException & { killed?: boolean; signal?: NodeJS.Signals }) | null; stdout: string; stderr: string }>(resolve => {
+    execFile(file, SHELL_ARGS[shell](command), options, (error: NodeJS.ErrnoException | null, stdout: string, stderr: string) => resolve({ error, stdout, stderr }))
   })
   if (error?.code === 'ENOENT') {
     return `Erreur (run_command) : shell "${shell}" ou dossier de travail introuvable. Rechargez la fenêtre si les shells ont changé.`
@@ -469,25 +479,26 @@ async function runCommandTool(args, root, signal) {
   return cap(`[code ${code}] [${shell}]${error?.killed ? ' (délai dépassé)' : ''}\n${output || '(aucune sortie)'}`)
 }
 
-async function executeTool(name, args, root, signal, skills = []) {
+async function executeTool(name: string, args: unknown, root: string, signal?: AbortSignal, skills: SkillReference[] = []): Promise<string> {
   let parsed = args
   if (typeof parsed === 'string') {
     try { parsed = JSON.parse(parsed) } catch { parsed = {} }
   }
-  parsed = normalizeArgs(name, parsed || {})
+  const normalizedArgs = normalizeArgs(name, parsed || {})
   try {
     switch (name) {
-      case 'read_file': return await readFileTool(parsed, root, skills)
-      case 'write_file': return await writeFileTool(parsed, root)
-      case 'edit_file': return await editFileTool(parsed, root)
-      case 'list_files': return await listFilesTool(parsed, root)
-      case 'search': return await searchTool(parsed, root)
-      case 'run_command': return await runCommandTool(parsed, root, signal)
+      case 'read_file': return await readFileTool(normalizedArgs, root, skills)
+      case 'write_file': return await writeFileTool(normalizedArgs, root)
+      case 'edit_file': return await editFileTool(normalizedArgs, root)
+      case 'list_files': return await listFilesTool(normalizedArgs, root)
+      case 'search': return await searchTool(normalizedArgs, root)
+      case 'run_command': return await runCommandTool(normalizedArgs, root, signal)
       default: return `Outil inconnu : ${name}. Outils disponibles : ${Object.keys(TOOL_KIND).join(', ')}.`
     }
   } catch (error) {
-    return `Erreur (${name}) : ${error?.message || error}`
+    const message = error instanceof Error ? error.message : String(error)
+    return `Erreur (${name}) : ${message}`
   }
 }
 
-module.exports = { getToolContext, detectTools, TOOL_KIND, executeTool, resolveInside, readableOutside }
+export { getToolContext, detectTools, TOOL_KIND, executeTool, resolveInside, readableOutside }

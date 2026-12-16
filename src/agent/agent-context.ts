@@ -2,25 +2,39 @@ const { open, readFile, readdir, realpath, stat } = require('node:fs/promises')
 const { homedir } = require('node:os')
 const { basename, dirname, join, resolve } = require('node:path')
 const { parse } = require('yaml')
-const { piHomeDir } = require('./pi-history.js')
-const { userdataDir } = require('../config/desktop-settings.js')
+const { piHomeDir } = require('./pi-history.ts')
+const { userdataDir } = require('../config/desktop-settings.ts')
 
-function profileForModel(model) {
-  return model?.harness === 'deepseek' || /^deepseek-v4\.1-flash(?:-fast)?$/.test(model?.id) ? 'dsh' : 'pi'
+export type Profile = 'pi' | 'dsh'
+interface ModelIdentity { harness?: string; id?: string }
+interface ContextFile { path: string; content: string }
+interface SkillMetadata { name?: unknown; description?: unknown; 'disable-model-invocation'?: unknown; 'user-invocable'?: unknown }
+export interface SkillEntry {
+  name: string
+  displayName: string
+  detail: string
+  path: string
+  local: boolean
+  manual: boolean
+  userInvocable: boolean
 }
 
-function profileDir(profile) {
+function profileForModel(model?: ModelIdentity): Profile {
+  return model?.harness === 'deepseek' || /^deepseek-v4\.1-flash(?:-fast)?$/.test(model?.id || '') ? 'dsh' : 'pi'
+}
+
+function profileDir(profile: Profile): string {
   return profile === 'dsh' ? join(userdataDir(), 'deepai', 'dsh') : piHomeDir()
 }
 
 const contextNames = ['AGENTS.override.md', 'AGENTS.md', 'AGENTS.MD', 'CLAUDE.md', 'CLAUDE.MD']
 const frontmatter = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/
 
-function escapeXml(value) {
+function escapeXml(value: string): string {
   return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 }
 
-function ancestors(cwd) {
+function ancestors(cwd?: string): string[] {
   const dirs = []
   if (cwd) {
     for (let dir = resolve(cwd); ; dir = dirname(dir)) {
@@ -31,7 +45,7 @@ function ancestors(cwd) {
   return dirs
 }
 
-async function projectDirs(cwd) {
+async function projectDirs(cwd?: string): Promise<string[]> {
   const dirs = ancestors(cwd)
   for (const [index, dir] of dirs.entries()) {
     if (await stat(join(dir, '.git')).catch(() => false)) return dirs.slice(0, index + 1).reverse()
@@ -39,7 +53,7 @@ async function projectDirs(cwd) {
   return dirs.slice(0, 1)
 }
 
-async function instructionsIn(dir, names = contextNames) {
+async function instructionsIn(dir: string, names: readonly string[] = contextNames): Promise<ContextFile | undefined> {
   for (const name of names) {
     const path = join(dir, name)
     try {
@@ -49,15 +63,15 @@ async function instructionsIn(dir, names = contextNames) {
   }
 }
 
-async function loadAgentsContext(cwd, { profile = 'pi', agentDir = profileDir(profile), home = homedir() } = {}) {
+async function loadAgentsContext(cwd: string, { profile = 'pi', agentDir = profileDir(profile), home = homedir() }: { profile?: Profile; agentDir?: string; home?: string } = {}): Promise<string> {
   const shared = await instructionsIn(join(home, '.agents'), ['AGENTS.md'])
   const global = await instructionsIn(agentDir, profile === 'dsh' ? ['AGENTS.md'] : contextNames)
   const dirs = profile === 'dsh' ? await projectDirs(cwd) : ancestors(cwd).reverse()
   const parents = await Promise.all(dirs.map(dir => profile === 'dsh'
     ? Promise.all([instructionsIn(dir, ['AGENTS.md', 'CLAUDE.md']), instructionsIn(dir, ['AGENTS.local.md', 'CLAUDE.local.md'])])
     : instructionsIn(dir)))
-  const blocks = []
-  const seen = new Set()
+  const blocks: string[] = []
+  const seen = new Set<string>()
   for (const file of [shared, global, ...parents.flat()]) {
     if (!file?.content || seen.has(file.content)) continue
     seen.add(file.content)
@@ -66,26 +80,29 @@ async function loadAgentsContext(cwd, { profile = 'pi', agentDir = profileDir(pr
   return blocks.length ? 'Project-specific instructions and guidelines:\n' + blocks.join('\n\n') : ''
 }
 
-async function entries(dir) {
+async function entries(dir: string): Promise<import('node:fs').Dirent[]> {
   return readdir(dir, { withFileTypes: true }).catch(() => [])
 }
 
-async function skillMetadata(path) {
+async function skillMetadata(path: string): Promise<SkillMetadata | undefined> {
   const file = await open(path, 'r')
   try {
     const prefix = Buffer.alloc(16384)
     const { bytesRead } = await file.read(prefix)
     const header = frontmatter.exec(prefix.toString('utf8', 0, bytesRead))
-    if (header) return parse(header[1], { maxAliasCount: 0, logLevel: 'error' })
+    if (header) {
+      const value: unknown = parse(header[1], { maxAliasCount: 0, logLevel: 'error' })
+      return value && typeof value === 'object' ? value as SkillMetadata : undefined
+    }
   } finally {
     await file.close()
   }
 }
 
-async function loadSkills(cwd, { profile = 'pi', agentDir = profileDir(profile), home = homedir() } = {}) {
-  const found = new Map()
-  const visited = new Set()
-  async function add(path, local) {
+async function loadSkills(cwd: string, { profile = 'pi', agentDir = profileDir(profile), home = homedir() }: { profile?: Profile; agentDir?: string; home?: string } = {}): Promise<SkillEntry[]> {
+  const found = new Map<string, SkillEntry>()
+  const visited = new Set<string>()
+  async function add(path: string, local: boolean): Promise<void> {
     try {
       const data = await skillMetadata(path)
       if (typeof data?.description !== 'string' || !data.description.trim()) return
@@ -99,7 +116,7 @@ async function loadSkills(cwd, { profile = 'pi', agentDir = profileDir(profile),
     } catch { /* Une fiche illisible ne doit pas masquer les autres skills. */ }
   }
 
-  async function scan(dir, local, mode, top = true) {
+  async function scan(dir: string, local: boolean, mode: 'pi' | 'agents', top = true): Promise<void> {
     const canonical = await realpath(dir).catch(() => undefined)
     if (!canonical || visited.has(canonical)) return
     visited.add(canonical)
@@ -148,7 +165,7 @@ async function loadSkills(cwd, { profile = 'pi', agentDir = profileDir(profile),
   return [...found.values()].sort((a, b) => a.name.localeCompare(b.name))
 }
 
-function skillCatalog(skills, profile = 'pi') {
+function skillCatalog(skills: SkillEntry[], profile: Profile = 'pi'): string {
   const items = skills.filter(skill => !skill.manual).map(({ name, detail, path }) =>
     '<skill><name>' + escapeXml(name) + '</name><description>' + escapeXml(detail) +
     '</description>' + (profile === 'dsh' ? '' : '<location>' + escapeXml(path) + '</location>') + '</skill>')
@@ -160,7 +177,7 @@ function skillCatalog(skills, profile = 'pi') {
     '<available_skills>\n' + items.join('\n') + '\n</available_skills>'
 }
 
-const skillTool = {
+const skillTool: import('../types.ts').ToolDefinition = {
   type: 'function',
   function: {
     name: 'skill', description: 'Load the instructions and reference directory for a skill from the catalog.',
@@ -168,7 +185,7 @@ const skillTool = {
   }
 }
 
-async function loadSkillBlock(skill, profile) {
+async function loadSkillBlock(skill: SkillEntry | undefined, profile: Profile): Promise<string | undefined> {
   if (!skill) return
   const raw = await readFile(skill.path, 'utf8').catch(() => undefined)
   if (!raw) return
@@ -181,7 +198,7 @@ async function loadSkillBlock(skill, profile) {
   return `<skill name="${name}" location="${escapeXml(skill.path)}">\nReferences are relative to ${dir}.\n\n${body}\n</skill>`
 }
 
-async function expandSkillMentions(skills, text, profile = 'pi') {
+async function expandSkillMentions(skills: SkillEntry[], text: string, profile: Profile = 'pi'): Promise<string> {
   const byName = new Map(skills.filter(skill => skill.userInvocable !== false).map(skill => [skill.name.toLowerCase(), skill]))
   const seen = new Set()
   let leading = ''
@@ -202,4 +219,4 @@ async function expandSkillMentions(skills, text, profile = 'pi') {
   return [leading, body, ...blocks].filter(Boolean).join('\n\n')
 }
 
-module.exports = { profileForModel, profileDir, loadAgentsContext, loadSkills, skillCatalog, skillTool, loadSkillBlock, expandSkillMentions }
+export { profileForModel, profileDir, loadAgentsContext, loadSkills, skillCatalog, skillTool, loadSkillBlock, expandSkillMentions }

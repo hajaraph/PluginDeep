@@ -1,6 +1,6 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { compactionFor, modelIdFrom, parseClientSettings, parsePiSettings } = require('../../src/config/desktop-settings.js')
+const { compactionFor, modelIdFrom, parseClientSettings, parsePiSettings } = require('../../src/config/desktop-settings.ts')
 
 test('modelIdFrom extrait l’identifiant des formes Desktop', () => {
   assert.equal(modelIdFrom('["deepai","claude-haiku-5-5"]'), 'claude-haiku-5-5')

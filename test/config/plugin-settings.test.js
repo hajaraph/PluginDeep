@@ -3,7 +3,7 @@ const test = require('node:test')
 const { mkdtemp, readFile, writeFile } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
-const { loadPluginSettings, savePluginSettings } = require('../../src/config/plugin-settings.js')
+const { loadPluginSettings, savePluginSettings } = require('../../src/config/plugin-settings.ts')
 
 test('le mode de permission persiste entre deux « démarrages » de VS Code', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'plugin-deep-settings-'))
