@@ -1,4 +1,8 @@
 {
+  "sandboxDiff": "Sandbox — Examiner les modifications virtuelles",
+  "resetSandbox": "Sandbox — Abandonner les modifications virtuelles",
+  "testModels": "Tester les appels d’outils des modèles",
+  "afterEdits": "Lancer les vérifications détectées après modification des fichiers selon les autorisations. Désactivé dans la sandbox.",
   "description": "Chat DeepAI Code avec connexion locale automatique, historique, modèles, réflexion, mentions de fichiers, Skills et outils MCP.",
   "new": "Nouvelle conversation",
   "history": "Historique du projet",

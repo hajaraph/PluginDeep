@@ -243,6 +243,9 @@ details.progress[open] > summary::before { transform:rotate(90deg) }
 .activity-details[open] summary::after { transform:rotate(45deg) }
 .progress .activity-details pre { max-height:25vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; margin:0 4px 8px var(--step-indent); padding:6px }
 .progress .activity-details .read-output { white-space:pre; background:none; border:0; padding:4px 0 }
+.browser-shot { display:block; padding:0; margin-bottom:6px; cursor:zoom-in; width:100% }
+.browser-shot img { width:100%; max-height:18vh; object-fit:contain }
+#mode[data-mode=sandbox] { color:var(--vscode-charts-green,#64be92) }
 .progress .activity-details .think-output { font:inherit; line-height:1.55; background:none; border:0; border-left:1px solid var(--border); border-radius:0; padding:4px 10px; overflow-anchor:none }
 .delete-thread:disabled::before,
 #activity-toggle[aria-expanded=true] ~ #steps li[data-status=running]::before {

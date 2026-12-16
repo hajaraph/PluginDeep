@@ -11,6 +11,7 @@ const rows = new Map()
 const runs = new Map()
 const recaps = new Map()
 const modes = {
+  sandbox: ['Sandbox', 'Sandbox en mémoire', 'Bash virtuel et JavaScript isolé. Les changements disparaissent en quittant ce mode ou le fil.'],
   'approval-required': ['Demander', 'Demander une approbation', 'Vous validez les actions qui nécessitent une autorisation.'],
   auto: ['Auto', 'Approuver pour moi', 'Le fournisseur évalue les actions et vous consulte en cas de doute.'],
   'auto-accept-edits': ['Modifs auto', 'Accepter les modifications', 'Les fichiers du projet peuvent être modifiés sans confirmation.'],
@@ -816,6 +817,20 @@ function renderStep(row, animate, previousStep) {
   if (thinking) showThink(pre, row.step, previousStep?.detail)
   else if (readOutput != null) showRead(pre, path, readOutput)
   else if (!pre.classList.contains('read-output')) pre.textContent = extra || t(stepStatus[status] || 'En attente')
+  if (row.step.screenshot) {
+    const zoom = document.createElement('button')
+    zoom.className = 'browser-shot'
+    const image = new Image()
+    image.alt = t('Agrandir la capture du navigateur')
+    image.src = 'data:image/jpeg;base64,' + row.step.screenshot
+    zoom.append(image)
+    zoom.onclick = () => {
+      $('#viewer img').src = image.src
+      $('#viewer img').alt = image.alt
+      viewer.showModal()
+    }
+    pre.prepend(zoom)
+  }
   row.dataset.status = status
   row.title = t(stepStatus[status]) || ''
   row.setAttribute('aria-label', caption.textContent + ' · ' + row.title)
@@ -863,7 +878,7 @@ function activityRow(step, animate) {
     run.list.insertBefore(row, next || null)
     run.steps.set(id, row)
   }
-  if (row.step && ['type', 'toolIcon', 'status', 'label', 'detail', 'effort', 'tokens', 'elapsed', 'command', 'toolInput', 'cwd', 'exitCode', 'readOutput', 'output', 'deferredRead', 'runId'].every(key => row.step[key] === step[key])) return
+  if (row.step && ['type', 'toolIcon', 'status', 'label', 'detail', 'effort', 'tokens', 'elapsed', 'command', 'toolInput', 'cwd', 'exitCode', 'readOutput', 'output', 'screenshot', 'deferredRead', 'runId'].every(key => row.step[key] === step[key])) return
   const previous = row.step
   const live = animate && state.running && runId === state.runId && row === run.list.lastElementChild
   const slide = live && !previous && row.previousElementSibling && toggle.getAttribute('aria-expanded') === 'false'

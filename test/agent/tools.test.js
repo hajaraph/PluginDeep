@@ -3,7 +3,9 @@ const { mkdtemp, mkdir, readFile, rm, writeFile } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { test } = require('node:test')
-const { commandArgs, getToolContext, detectTools, executeTool, resolveInside, readableOutside } = require('../../src/agent/tools.ts')
+const { commandArgs, detectTools, getShellContext } = require('../../src/agent/native-shell.ts')
+const { FILE_TOOLS } = require('../../src/agent/tool-schema.ts')
+const { executeTool, resolveInside, readableOutside } = require('../../src/agent/tools.ts')
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'plugindeep-tools-'))
@@ -99,7 +101,8 @@ test('run_command exécute et rapporte le code de sortie', async t => {
 })
 
 test('les descriptions orientent vers le bon outil pour chaque tâche', async () => {
-  const { defs, guidance } = await getToolContext()
+  const { command, guidance } = await getShellContext()
+  const defs = [...FILE_TOOLS, command]
   const byName = Object.fromEntries(defs.map(def => [def.function.name, def.function.description]))
   assert.match(byName.read_file, /discovered skills/)
   assert.match(byName.edit_file, /one exact match/)
@@ -158,8 +161,8 @@ test('run_command accepte plusieurs shells et signale un shell inconnu', async t
   } else {
     assert.match(await executeTool('run_command', { command: 'echo sh-ok', shell: 'sh' }, root), /sh-ok/)
   }
-  const context = await getToolContext()
-  assert.equal(await getToolContext(), context)
+  const context = await getShellContext()
+  assert.equal(await getShellContext(), context)
   const out = await executeTool('run_command', { command: 'node --version', shell: 'auto' }, root)
   assert.ok(out.startsWith(`[code 0] [${context.shell}]`))
   for (const shell of ['nope', 'constructor', '__proto__', 2]) {
@@ -208,7 +211,7 @@ test('run_command expose uniquement les shells installés et la syntaxe de l’h
     const context = await detectTools(platform, { PATH: bin }, file => paths.includes(file))
     assert.equal(context.shell, expected)
     assert.equal(context.files.get(expected), paths[installed.indexOf(expected)])
-    const def = context.defs.find(tool => tool.function.name === 'run_command').function
+    const def = context.command.function
     assert.deepEqual(def.parameters.properties.shell.enum, ['auto', ...installed])
     assert.ok(def.description.includes(host))
     assert.ok(def.parameters.properties.command.description.includes(expected))
@@ -224,13 +227,13 @@ test('la détection ignore les chemins relatifs et le lanceur WSL et masque run_
     return file.toLowerCase().endsWith('\\bash.exe')
   })
   assert.equal(tools.shell, undefined)
-  assert.ok(!tools.defs.some(tool => tool.function.name === 'run_command'))
+  assert.equal(tools.command, undefined)
   assert.match(tools.guidance, /Command execution is unavailable/)
 })
 
 test('les shells locaux conservent les guillemets et les variables de la commande', async t => {
   const root = await fixture(t)
-  const { files } = await getToolContext()
+  const { files } = await getShellContext()
   for (const shell of files.keys()) {
     const prefix = {
       cmd: 'set "PLUGIN_TEST=ok" && ',

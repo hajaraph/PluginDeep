@@ -1,0 +1,38 @@
+import type { ToolDefinition } from '../types.ts'
+
+export function tool(name: string, description: string, properties: Record<string, unknown> = {}, required: string[] = []): ToolDefinition {
+  return { type: 'function', function: {
+    name, description, parameters: { type: 'object', properties, required, additionalProperties: false }
+  } }
+}
+
+export function fileTools(virtual = false) {
+  return [
+    tool('read_file', virtual
+      ? 'Read a text file in the in-memory project with line numbers. Use offset and limit for large files.'
+      : 'Read a known text file with line numbers. Accepts workspace paths and absolute paths to discovered skills and their references. For large files use offset/limit and continue from the next offset in the result.', {
+      path: { type: 'string', description: 'Workspace-relative file path' },
+      offset: { type: 'integer', minimum: 1, description: 'First line to read, 1-based (default 1)' },
+      limit: { type: 'integer', minimum: 1, maximum: 500, description: 'Maximum lines to return (default 200, max 500)' }
+    }, ['path']),
+    tool('edit_file', 'Replace one exact match in an existing file. Use read_file to identify a unique old_text, including whitespace and enough surrounding lines.', {
+      path: { type: 'string', description: 'Workspace-relative path of the existing file to modify' },
+      old_text: { type: 'string', description: 'Exact text to replace; must occur exactly once in the file' },
+      new_text: { type: 'string', description: 'Replacement text' }
+    }, ['path', 'old_text', 'new_text']),
+    tool('write_file', 'Create or replace an entire workspace file, creating parent directories if needed. Use edit_file for targeted changes.', {
+      path: { type: 'string', description: 'Workspace-relative path of the file to create or overwrite' },
+      content: { type: 'string', description: 'Complete file content to write' }
+    }, ['path', 'content']),
+    tool('list_files', 'Start here for project structure. Call with {} to list workspace files recursively, or filter by name or glob within a subfolder. Returns up to 200 paths.', {
+      path: { type: 'string', description: 'Optional subfolder to list' },
+      pattern: { type: 'string', description: 'Optional glob pattern to filter paths, e.g. "src/**/*.js"' }
+    }),
+    tool('search', 'Search workspace file contents for text or a JavaScript regular expression. Returns up to 30 matches as path:line:text.', {
+      query: { type: 'string', description: 'Literal text to find, or a JavaScript regular expression' },
+      path: { type: 'string', description: 'Optional subfolder or file path to search in' }
+    }, ['query'])
+  ]
+}
+
+export const FILE_TOOLS = fileTools()

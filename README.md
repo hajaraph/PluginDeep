@@ -1,10 +1,10 @@
-﻿# PluginDeep 0.7.56
+﻿# PluginDeep 0.8.0
 
 Independent chat for DeepAI Code in the VS Code / VSCodium activity bar under Windows. The panel communicates directly with the DeepAI API; DeepAI Code Desktop is not required and is never launched. No web tab opens at startup.
 
 ## Installation and Startup
 
-1. Select the local `dist/plugin-deep-0.7.56.vsix` file under **Extensions â†’ â€¦ â†’ Install from VSIXâ€¦**. Published builds are available on the [releases page](https://github.com/hajaraph/PluginDeep/releases).
+1. Select the local `dist/plugin-deep-0.8.0.vsix` file under **Extensions → … → Install from VSIX…**. Published builds are available on the [releases page](https://github.com/hajaraph/PluginDeep/releases).
 2. Open a trusted folder in a local Windows window, click **PluginDeep** in the activity bar, then **DeepAI direct**, and sign in (Google or Apple). Models are fetched automatically as soon as you are signed in.
 3. Open a trusted folder in a local Windows window and click **PluginDeep** in the activity bar.
 
@@ -14,16 +14,31 @@ The panel detects the server or starts it without a window, with the profile `~/
 
 The **DeepAI direct** button opens browser sign-in and saves the account key in VS Code Secret Storage. **Chat direct** opens the model picker and streams replies. Reads run automatically. Writes, shell commands and MCP calls follow the permission level in the panel. Set `pluginDeep.agent.maxSteps` to limit tool calls per turn. The plugin saves conversations in Pi JSONL format under `~/.deepai-code/userdata/deepai/pi/deepai/sessions/` for both profiles.
 
+## Sandbox and validation
+
+Select **In-memory sandbox** in the chat permissions menu. Try asking the model to run `grep -rn "shared/" src --include="*.ts" | grep "import"`. Bash pipelines run in a virtual filesystem under `/project`, including on Windows. Plain JavaScript tests use QuickJS with `assert` and `console.log`. The sandbox exposes no host shell, package manager, network tool or MCP server. Unsupported commands fail without a host retry.
+
+The first tool call copies up to 2,500 text files (1 MiB each, 12 MiB total), excluding hidden paths, dependencies and common build outputs. Virtual edits persist across calls in the active thread. Use **Sandbox — Review virtual changes** or **Sandbox — Discard virtual changes** in the Command Palette. Switching modes or threads, disconnecting or reloading drops the copy. A timeout or interrupted command may require a reset.
+
+This is an interpreter-based test environment with a 10-second execution limit per call. It does not provide OS-level isolation. Normal DeepAI requests, chat history and attachments still apply. Only use trusted projects and avoid sharing sensitive files.
+
+Other permission modes can run real project checks, with the selected approval policy. Set `pluginDeep.validation.afterEdits` to false to disable automatic checks after edits (up to three per turn). Standalone virtual commands in these modes use fresh disposable copies.
+
+For browser checks, install Python Playwright with `python -m pip install "playwright>=1.48"` and `python -m playwright install chromium`. The browser tool starts a temporary static or project development server, tests a local page and returns console events and a screenshot. Project scripts execute on the host. Vision models may receive the screenshot.
+
+**Test model tool calling** uses a simulated file and up to two real API calls per selected model. No project file is required. Provider charges and rate limits apply.
+
 ## Project layout
 
 - `src/extension.ts` is the VS Code activation entry point.
 - `src/agent/` contains tool execution, MCP, skills, session history and task activity.
+- `src/validation/` contains the sandbox, project checks, browser runner and model diagnostics.
 - `src/deepai/` contains authentication, API requests and the model catalog.
 - `src/config/` reads Desktop and PluginDeep settings.
 - `src/shared/` contains file references, Markdown and shared helpers.
 - `media/` holds the webview and its static assets. `test/` mirrors the source areas.
 
-TypeScript checks the extension and dependency declarations with `module: Preserve` and `moduleResolution: Bundler` because esbuild resolves the imports. esbuild produces a single CommonJS bundle targeting Node 18 for VS Code. The VS Code API types match the minimum supported editor version. The JavaScript tests use tsx to load the TypeScript modules.
+TypeScript checks the extension and dependency declarations with `module: Preserve` and `moduleResolution: Bundler` because esbuild resolves the imports. esbuild produces a CommonJS extension and a separate ESM sandbox worker targeting Node 18. The build also copies the optional Python browser runner. The VS Code API types match the minimum supported editor version. The JavaScript tests use tsx to load the TypeScript modules.
 
 Run npm run typecheck to check types, npm run compile to typecheck and create the runtime bundle, npm test to run the tests, or npm run package to build and package a VSIX in dist/.
 

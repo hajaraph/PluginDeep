@@ -3,7 +3,7 @@
   "type": "commonjs",
   "displayName": "PluginDeep",
   "description": "Chat indépendant pour DeepAI Code dans la barre latérale de VS Code et VSCodium sous Windows. Le panneau communique directement avec l’API DeepAI, sans lancer Desktop.",
-  "version": "0.7.56",
+  "version": "0.8.0",
   "publisher": "plugindeep",
   "engines": {
     "vscode": "^1.85.0"
@@ -43,10 +43,13 @@
     }
   },
   "dependencies": {
+    "@jitl/quickjs-singlefile-browser-release-sync": "0.32.0",
     "@modelcontextprotocol/sdk": "1.32.2",
     "diff": "9.0.0",
     "highlight.js": "11.12.0",
+    "just-bash": "3.6.4",
     "markdown-it": "15.0.3",
+    "quickjs-emscripten-core": "0.32.0",
     "yaml": "2.9.1"
   },
   "contributes": {
@@ -69,6 +72,9 @@
       ]
     },
     "commands": [
+      { "command": "pluginDeep.sandboxDiff", "category": "PluginDeep", "title": "%sandboxDiff%" },
+      { "command": "pluginDeep.resetSandbox", "category": "PluginDeep", "title": "%resetSandbox%" },
+      { "command": "pluginDeep.testModels", "category": "PluginDeep", "title": "%testModels%" },
       {
         "category": "PluginDeep",
         "title": "%attach%",
@@ -141,6 +147,12 @@
     "configuration": {
       "title": "PluginDeep",
       "properties": {
+        "pluginDeep.validation.afterEdits": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "%afterEdits%"
+        },
         "pluginDeep.agent.maxSteps": {
           "type": "number",
           "default": 0,

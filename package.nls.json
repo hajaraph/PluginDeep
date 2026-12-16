@@ -1,4 +1,8 @@
 {
+  "sandboxDiff": "Sandbox — Review virtual changes",
+  "resetSandbox": "Sandbox — Discard virtual changes",
+  "testModels": "Test model tool calling",
+  "afterEdits": "Run detected project checks after file edits, subject to permissions. Disabled in sandbox mode.",
   "description": "DeepAI Code chat with automatic local connection, history, models, reasoning, file mentions, skills and MCP tools.",
   "new": "New conversation",
   "history": "Project history",

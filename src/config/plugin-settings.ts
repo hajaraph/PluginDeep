@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-export const DIRECT_MODES = ['approval-required', 'auto', 'auto-accept-edits', 'full-access'] as const
+export const DIRECT_MODES = ['approval-required', 'sandbox', 'auto', 'auto-accept-edits', 'full-access'] as const
 export type DirectMode = typeof DIRECT_MODES[number]
 
 export function permissionMode(value: unknown): DirectMode | undefined {

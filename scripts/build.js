@@ -1,13 +1,19 @@
 'use strict'
 
 const esbuild = require('esbuild')
-const { mkdirSync } = require('node:fs')
+const { mkdirSync, copyFileSync } = require('node:fs')
 const { join, resolve } = require('node:path')
 
 const root = resolve(__dirname, '..')
 
 async function build() {
   mkdirSync(join(root, 'dist'), { recursive: true })
+  copyFileSync(join(root, 'src/validation/browser.py'), join(root, 'dist/browser.py'))
+  await esbuild.build({
+    entryPoints: [join(root, 'src/validation/shell-worker.mjs')],
+    bundle: true, platform: 'node', format: 'esm', target: 'node18',
+    outfile: join(root, 'dist/shell-worker.mjs'), minify: true
+  })
   await esbuild.build({
     entryPoints: [join(root, 'src', 'extension.ts')],
     bundle: true,
