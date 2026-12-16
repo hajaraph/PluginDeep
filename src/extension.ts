@@ -45,6 +45,7 @@ interface DirectSession {
   busy: boolean
   pendingQueue: QueueItem[]
   taskPaused: boolean
+  resumeAfterPause?: { text: string; image?: string }
   steerText?: string
   abort?: AbortController
   turnId?: string
@@ -845,6 +846,7 @@ export function activate(context: vscode.ExtensionContext): void {
     if (images.length && !modelSupportsImages(model)) {
       return post({ error: t('Ce modèle ne lit pas les images. Choisissez un modèle multimodal ou retirez l’image.') })
     }
+    const pausedPrompt = session.taskPaused ? session.rows.filter(row => row.role === 'user').at(-1)?.text : undefined
     session.busy = true
     session.taskPaused = false
     const abortController = new AbortController()
@@ -899,7 +901,7 @@ export function activate(context: vscode.ExtensionContext): void {
         const system = await agentSystemPrompt(root, guidance, skills, profile)
         return { defs: overview ? inspectionDefinitions(localDefs) : localDefs, entries, mcp, system }
       }
-      let request = text
+      let request = pausedPrompt ? pausedPrompt + '\n' + text : text
       let turn = await prepareTools(request)
       const apiMessages: ApiMessage[] = [{ role: 'system', content: turn.system }, ...session.history]
       if (apiImages.length) {
@@ -1122,7 +1124,7 @@ export function activate(context: vscode.ExtensionContext): void {
         finishThink?.('interrupted')
         if (lastRow) {
           lastRow.streaming = false
-          if (!lastRow.text) lastRow.text = t('Génération interrompue.')
+          if (!lastRow.text && !session.taskPaused) lastRow.text = t('Génération interrompue.')
           lastRow.markdownHtml = renderMarkdown(lastRow.text, session.blocks, lastRow.id, false)
           post({ messages: [{ ...lastRow }] })
         }
@@ -1135,8 +1137,11 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     session.busy = false
     session.abort = undefined
+    const resume = session.resumeAfterPause
+    session.resumeAfterPause = undefined
     if (failure) post({ reset: true, error: failure, state: directState(), messages: session.rows })
     else post({ state: directState(), durations: [[turnId, Date.now() - turnStart]] })
+    if (session.taskPaused && resume) return directSend(resume.text, resume.image)
     if (!failure && !session.taskPaused && session.pendingQueue?.length) {
       const next = session.pendingQueue.shift()
       if (next) return directSend(next.text)
@@ -1216,17 +1221,17 @@ export function activate(context: vscode.ExtensionContext): void {
         if (!cwd || !openRoot(cwd)) return post({ paths: [], requestId: data.requestId })
         const values = data.text.filter((value): value is string => typeof value === 'string')
         const paths = await Promise.all(values.map(async (value: string) => {
-          if (/[\/]$/.test(value)) {
-            const ref = folderReference(cwd, value)
-            if (!ref) return
-            const absolute = await resolveFolderMention(cwd, ref.path).catch(() => undefined)
-            if (absolute) return { value, path: ref.path, absolute, folder: true }
-            return
-          }
-          const ref = fileReference(cwd, value)
+          const folder = /[\\/]$/.test(value)
+          const ref = folder ? folderReference(cwd, value) : fileReference(cwd, value)
           if (!ref) return
-          const absolute = await resolveMention(cwd, ref.path).catch(() => undefined)
-          if (absolute) return { value, path: ref.path, absolute, line: ref.line }
+          try {
+            if (!folder) {
+              const file = await resolveMention(cwd, ref.path)
+              if (file) return { value, path: ref.path, absolute: file, line: ref.line }
+            }
+            const absolute = !ref.line && await resolveFolderMention(cwd, ref.path)
+            if (absolute) return { value, path: ref.path, absolute, folder: true }
+          } catch { /* Une référence absente reste du texte. */ }
         }))
         if (currentFolder() === cwd) post({ paths: paths.filter(Boolean), requestId: data.requestId })
         return
@@ -1293,12 +1298,11 @@ export function activate(context: vscode.ExtensionContext): void {
         const session = directSession
         if (!session) return
         if (data.resume) {
-          session.taskPaused = false
+          if (!session.taskPaused || session.busy) return
           const next = session.pendingQueue?.shift()
-          if (next) return directSend(next.text)
-          return post({ state: directState() })
+          return directSend(next?.text ?? t('Reprends la tâche interrompue là où tu en étais. Vérifie l’état actuel avant de poursuivre.'))
         }
-        if (session.busy) {
+        if (session.busy && data.target === session.turnId) {
           session.taskPaused = true
           session.abort?.abort()
         }
@@ -1393,15 +1397,15 @@ export function activate(context: vscode.ExtensionContext): void {
         const text = data.text.trim()
         if (!text) return
         if (directSession.busy) {
+          // Une saisie rapide peut arriver avant la fin de l’interruption.
+          if (directSession.taskPaused && !directSession.resumeAfterPause) {
+            directSession.resumeAfterPause = { text, image: data.image }
+            return
+          }
           if (data.type === 'steer') {
             directSession.steerText = directSession.steerText ? directSession.steerText + '\n' + text : text
             return post({ sent: true, state: directState() })
           }
-          directSession.pendingQueue ||= []
-          directSession.pendingQueue.push({ id: randomBytes(16).toString('hex'), text })
-          return post({ sent: true, state: directState() })
-        }
-        if (data.type === 'queue' && directSession.taskPaused) {
           directSession.pendingQueue ||= []
           directSession.pendingQueue.push({ id: randomBytes(16).toString('hex'), text })
           return post({ sent: true, state: directState() })

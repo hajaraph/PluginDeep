@@ -190,7 +190,7 @@ function update() {
   const followUp = state.running && state.runId && !locked && !empty
   canSend = {
     send: !state.running && !locked && !empty && state.model && state.project && !state.unavailable,
-    queue: !locked && !empty && state.model && !state.unavailable && (paused || (followUp && queueing)),
+    queue: followUp && queueing && state.model && !state.unavailable,
     steer: followUp && state.phase !== 'queued'
   }
   const sendMode = state.running ? 'pause' : paused && empty ? 'resume' : 'send'
@@ -199,17 +199,17 @@ function update() {
   if ($('#send').dataset.mode !== sendMode) {
     $('#send').dataset.mode = sendMode
     $('#send').innerHTML = sendMode === 'pause'
-      ? '<svg viewBox="0 0 24 24"><rect x="7" y="5" width="3.2" height="14" rx="1"/><rect x="13.8" y="5" width="3.2" height="14" rx="1"/></svg>'
+      ? '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" stroke="none"/></svg>'
       : sendMode === 'resume'
         ? '<svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg>'
         : '<svg viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>'
     const label = sendMode === 'pause' ? 'Mettre en pause en interrompant la génération'
       : sendMode === 'resume' ? 'Reprendre la tâche dans ce fil'
-      : paused ? 'Envoyer dans la file (Entrée)' : 'Envoyer (Entrée)'
+      : 'Envoyer (Entrée)'
     $('#send').title = t(label)
     $('#send').setAttribute('aria-label', t(label))
   }
-  input.setAttribute('aria-keyshortcuts', (state.running || paused) && queueing ? 'Enter Control+Enter Meta+Enter' : 'Enter')
+  input.setAttribute('aria-keyshortcuts', state.running && queueing ? 'Enter Control+Enter Meta+Enter' : 'Enter')
   $('#project').disabled = !online || state.sending
   $('#model').disabled = $('#thinking').disabled = locked || state.running
   $('#mode').disabled = $('#model').disabled || !state.modes?.length
@@ -241,7 +241,7 @@ function update() {
     const resume = state.failed && !state.unavailable && lastPrompt && !input.textContent
     notice(state.failure, resume ? 'Reprendre le message' : 'Vérifier dans DeepAI', resume ? 'resume' : 'official')
   }
-  else if (state.taskPaused) notice('Tâche en pause. ▶ envoie une demande de reprise dans ce fil.')
+  else if (state.taskPaused) notice('Tâche en pause. Envoyez une instruction ou cliquez sur ▶ pour reprendre.')
   else if (state.phase === 'interrupted' && lastPrompt && !input.textContent) notice('Tâche interrompue.', 'Reprendre le message', 'resume')
   else if (online && state.needsAccount) notice('Aucun modèle connecté.', 'Se connecter à DeepAI', 'official')
   else notice()
@@ -370,7 +370,7 @@ function decorateBlock(pre, id, index, streaming) {
 const pathRequests = new Map()
 let pathRequestId = 0
 
-function linkPaths(body) {
+function linkPaths(body, userMessage) {
   const nodes = new Map()
   function remember(value, node) {
     if (!nodes.has(value)) nodes.set(value, [])
@@ -383,12 +383,24 @@ function linkPaths(body) {
     try { value = decodeURIComponent(href) } catch { continue }
     const file = value.replace(/[\\/]+$/, '').split(/[\\/]/).pop().replace(/#L\d+(?:-L?\d+)?$/i, '')
     if (link.textContent !== file && link.textContent !== value) continue
-    remember(value, { node: link, folder: /[\\/]$/.test(value) })
+    remember(value, link)
   }
   const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
   const texts = []
   while (walker.nextNode()) {
     if (!walker.currentNode.parentElement.closest('a,pre,button')) texts.push(walker.currentNode)
+  }
+  const mentions = /(?<!\S)@(?:"([^"\n]+)"|([\p{L}\p{M}\p{N}_./\\-]*[\p{L}\p{M}\p{N}_/\\-]))(?=$|[\s.,;:!?)])/gu
+  for (const text of texts.slice()) {
+    if (!userMessage || text.parentElement.matches('code')) continue
+    // Découper à rebours pour conserver les positions des mentions précédentes.
+    for (const match of [...text.data.matchAll(mentions)].reverse()) {
+      const value = match[1] || match[2]
+      if (nodes.size >= 100 || value.length > 2048) continue
+      const part = text.splitText(match.index)
+      texts.push(part.splitText(match[0].length))
+      remember(value, part)
+    }
   }
   for (const text of texts) {
     const inline = text.parentElement.matches('code')
@@ -398,12 +410,12 @@ function linkPaths(body) {
     for (const value of matches) {
       if (nodes.size >= 100 || value.length > 2048 || !/[.\\/]/.test(value)) continue
       if (inline) {
-        remember(value, { node: text.parentElement, folder: /[\\/]$/.test(value) })
+        remember(value, text.parentElement)
         continue
       }
       const part = tail.splitText(tail.data.indexOf(value))
       tail = part.splitText(value.length)
-      remember(value, { node: part, folder: /[\\/]$/.test(value) })
+      remember(value, part)
     }
   }
   if (!nodes.size) return
@@ -415,14 +427,14 @@ function showPaths({ paths, requestId }) {
   const nodes = pathRequests.get(requestId)
   pathRequests.delete(requestId)
   for (const ref of paths) {
-    for (const { node, folder } of nodes?.get(ref.value) || []) {
-      if (node.isConnected) node.replaceWith(mentionToken({ ...ref, folder }))
+    for (const node of nodes?.get(ref.value) || []) {
+      if (node.isConnected) node.replaceWith(mentionToken(ref))
     }
   }
 }
 
-function decorateMarkdown(body, id, streaming) {
-  if (!streaming) linkPaths(body)
+function decorateMarkdown(body, id, streaming, role) {
+  if (!streaming) linkPaths(body, role === 'user')
   body.querySelectorAll('pre > code').forEach((code, index) => decorateBlock(code.parentElement, id, index, streaming))
   for (const table of body.querySelectorAll('table')) {
     const region = document.createElement('div')
@@ -585,7 +597,7 @@ function messageRow({ id, role, text, markdownHtml, streaming, runId, model, ima
     const body = document.createElement('div')
     body.className = 'markdown'
     body.innerHTML = markdownHtml
-    decorateMarkdown(body, id, streaming)
+    decorateMarkdown(body, id, streaming, role)
     if (mentions) {
       const paths = new Map(mentions.map(m => ['t3-context://v1/' + (m.name ? 'skill/' : 'mention/') + m.id, m]))
       for (const link of body.querySelectorAll('a[href]')) {
@@ -1602,7 +1614,7 @@ $('#send').onclick = () => {
   if (state.running) return vscode.postMessage({ type: 'pause', target: state.pauseTarget, resume: false })
   const hasDraft = Boolean(draftText() || attachment?.text || preview.getAttribute('src'))
   if (state.taskPaused && !hasDraft) return vscode.postMessage({ type: 'pause', target: state.pauseTarget, resume: true })
-  return send(state.taskPaused ? 'queue' : 'send')
+  return send('send')
 }
 input.onbeforeinput = event => {
   if (state.sending) event.preventDefault()
@@ -1619,7 +1631,7 @@ input.onkeydown = event => {
     : shortcut.includes('cmd') || shortcut.includes('meta') ? event.metaKey : true
   if (!modOk) return
   event.preventDefault()
-  send(state.running ? (!queueing || event.ctrlKey || event.metaKey ? 'steer' : 'queue') : state.taskPaused ? 'queue' : 'send')
+  send(state.running ? (!queueing || event.ctrlKey || event.metaKey ? 'steer' : 'queue') : 'send')
 }
 update()
 post('ready')
