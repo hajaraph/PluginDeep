@@ -1,30 +1,35 @@
 const assert = require('node:assert/strict')
 const test = require('node:test')
-const { mkdtemp, readFile, writeFile } = require('node:fs/promises')
+const { mkdtemp, readFile, rm, writeFile } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
-const { loadPluginSettings, savePluginSettings } = require('../../src/config/plugin-settings.ts')
+const { DIRECT_MODES, loadPermissionMode, loadPluginSettings, savePluginSettings } = require('../../src/config/plugin-settings.ts')
 
-test('le mode de permission persiste entre deux « démarrages » de VS Code', async () => {
+test('le mode de permission persiste entre deux « démarrages » de VS Code', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'plugin-deep-settings-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
   const file = join(dir, 'plugin-deep', 'settings.json')
   // « Ask » par défaut quand rien n'existe encore.
   assert.deepEqual(await loadPluginSettings(file), {})
-  // L'utilisateur choisit Full access.
-  await savePluginSettings({ permissionMode: 'full-access' }, file)
-  // Nouveau processus (fermeture/réouverture de VS Code) : lecture à froid.
-  const reloaded = await loadPluginSettings(file)
-  assert.equal(reloaded.permissionMode, 'full-access')
+  assert.equal(await loadPermissionMode(file), 'approval-required')
+  for (const permissionMode of DIRECT_MODES) {
+    await savePluginSettings({ permissionMode }, file)
+    assert.equal(await loadPermissionMode(file), permissionMode)
+  }
   // La fusion conserve les autres réglages futurs.
   await savePluginSettings({ other: 1 }, file)
-  assert.deepEqual(await loadPluginSettings(file), { permissionMode: 'full-access', other: 1 })
+  assert.deepEqual(await loadPluginSettings(file), { permissionMode: DIRECT_MODES.at(-1), other: 1 })
 })
 
-test('un fichier corrompu ou illisible retombe sur des réglages vides', async () => {
+test('un mode inconnu ou un fichier invalide exige une approbation', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'plugin-deep-bad-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
   const file = join(dir, 'settings.json')
+  await savePluginSettings({ permissionMode: 'unknown' }, file)
+  assert.equal(await loadPermissionMode(file), 'approval-required')
   await writeFile(file, '{pas du json')
   assert.deepEqual(await loadPluginSettings(file), {})
+  assert.equal(await loadPermissionMode(file), 'approval-required')
   // L'écriture écrase le fichier corrompu.
   await savePluginSettings({ permissionMode: 'auto' }, file)
   assert.equal((await loadPluginSettings(file)).permissionMode, 'auto')

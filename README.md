@@ -51,7 +51,7 @@ MCP servers come from `~/.agents/mcp.json` and the active profile's `mcp.json`. 
 
 ## Usage
 
-- **New thread without history**, `/new`, and the **+** of the title bar use the model, its reflection options, and permissions defined in DeepAI Desktop. Project-specific values take precedence over global values. If DeepAI provides no setting, PluginDeep takes the compatible choices from the previous thread or folder. A manual choice remains prioritized in the draft. The provider can always use its tools. A read via `thread_read` appears under **Reviewed history**.
+- **New thread without history**, `/new`, and the **+** of the title bar keep your current permissions. PluginDeep uses DeepAI Desktop preferences for the model and its reasoning options. Project-specific values take precedence over global values.
 
 - PluginDeep follows the VS Code or VSCodium language. A French interface activates French. Other languages use American English. Messages, files, and agent descriptions remain in their original language.
 - The animated dots indicate the task is in progress. In the dropdown list, a ring marks the active step. The panel respects the reduction of animations of the editor and the system.
@@ -84,7 +84,7 @@ MCP servers come from `~/.agents/mcp.json` and the active profile's `mcp.json`. 
 - Code blocks show their language or **Plain text**. Local syntax highlighting applies to the end of the response for recognized languages and blocks of at most 50,000 characters. Use the arrow to insert the block at the cursor in the project editor, or the two squares to copy. Without an active project editor, the arrow opens a document without a title.
 - During work, the panel above the input shows the last action and reasoning effort. Click **Working** to expand the steps. Scrolling up pauses automatic scrolling until you return to the bottom. At the end, click the step count under your message to review the list.
 - The reflection animates each active tool and stays on the last line while waiting for the response. Expand a finished read (`Read` or `read_file`) to see the text returned by DeepAI, within the limit of 65,536 characters. If the result is missing from the history, the plugin asks DeepAI for it without re-reading the file from disk. If the result remains unavailable, the arguments remain displayed.
-- The **shield** and `/permissions` open the permissions. If Desktop defines **Full access** by default and the provider supports it, new threads authorize commands, file modifications, and network access without individual validation. To restore validation, choose **Ask**. Existing threads keep their settings.
+- The permissions menu saves your choice in `~/.deepai-code/userdata/plugin-deep/settings.json`. This preference applies across projects and survives VS Code restarts. **Full access** allows commands and file changes without individual approval. Choose **Ask** to restore prompts. PluginDeep defaults to **Ask** if the saved mode is missing or invalid.
 - When the provider awaits your agreement, click **Review**. Check the request in the editor window before choosing **Allow once** or **Deny**. For other requests, the panel proposes the official client.
 - The duration appears above the final response once the task is finished. Expand **In progress** to see the active status. The reflection switches from **Tools** to **Waiting** when the last tool finishes and the response is awaited. After an interruption, **Resume message** fills the draft.
 

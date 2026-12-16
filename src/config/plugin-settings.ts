@@ -2,6 +2,13 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
+export const DIRECT_MODES = ['approval-required', 'auto', 'auto-accept-edits', 'full-access'] as const
+export type DirectMode = typeof DIRECT_MODES[number]
+
+export function permissionMode(value: unknown): DirectMode | undefined {
+  return DIRECT_MODES.find(mode => mode === value)
+}
+
 // Réglages persistants de PluginDeep, comme ceux du Desktop, dans
 // ~/.deepai-code/userdata/plugin-deep/settings.json : ils survivent à la
 // fermeture de VS Code et sont relus à chaque démarrage.
@@ -17,6 +24,11 @@ async function loadPluginSettings(file: string = pluginSettingsFile()): Promise<
   } catch {
     return {}
   }
+}
+
+export async function loadPermissionMode(file?: string): Promise<DirectMode> {
+  const settings = await loadPluginSettings(file)
+  return permissionMode(settings.permissionMode) ?? 'approval-required'
 }
 
 async function savePluginSettings(patch: Record<string, unknown>, file: string = pluginSettingsFile()): Promise<Record<string, unknown> | null> {

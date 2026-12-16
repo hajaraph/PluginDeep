@@ -1337,7 +1337,7 @@ function thinkingMenu() {
 }
 
 function modeMenu() {
-  renderMenu(t('Autorisations du prochain message'), state.modes.map(id => ({
+  renderMenu(t('Autorisations pour tous les projets'), state.modes.map(id => ({
     mode: id, label: t(modes[id][1]), detail: t(modes[id][2]), checked: state.mode === id, run: () => post('mode', id)
   })))
 }

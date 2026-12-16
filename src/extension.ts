@@ -16,10 +16,9 @@ import { thinkActivity } from './agent/think-activity.ts'
 import { ModelCatalog } from './deepai/model-catalog.ts'
 import { CHECK_IN_MIN_INTERVAL_MS, DeepAIClient, defaultEffort, detectMachineFingerprint, effortsForModel, isFreeModel } from './deepai/deepai-client.ts'
 import { compactionFor, loadDesktopSettings } from './config/desktop-settings.ts'
-import { loadPluginSettings, savePluginSettings } from './config/plugin-settings.ts'
+import { DIRECT_MODES, loadPermissionMode, permissionMode, savePluginSettings, type DirectMode } from './config/plugin-settings.ts'
 import { connectMcp, mcpTurn, type McpConnection, type McpToolEntry } from './agent/mcp-client.ts'
 import english from '../media/en.json'
-type DirectMode = 'approval-required' | 'auto' | 'auto-accept-edits' | 'full-access'
 type Attachment = ImageAttachment & { name: string }
 interface MessageRow {
   id: string
@@ -101,7 +100,6 @@ interface WebviewMessage extends Record<string, unknown> {
   resume?: boolean
   index?: number
 }
-const DIRECT_MODES: DirectMode[] = ['approval-required', 'auto', 'auto-accept-edits', 'full-access']
 
 export function activate(context: vscode.ExtensionContext): void {
   const { window, workspace, commands, env, Uri } = vscode
@@ -390,7 +388,7 @@ export function activate(context: vscode.ExtensionContext): void {
       effort: levels.find(level => level.id === session?.effortId)?.label,
       imageHint: model && !modelSupportsImages(model) ? t('Ce modèle ne lit pas les images.') : undefined,
       context: contextUsage(session),
-      modes: DIRECT_MODES, mode: session?.mode || pluginSettingsCache?.permissionMode || 'approval-required',
+      modes: DIRECT_MODES, mode: session?.mode ?? 'approval-required',
       queue: (session?.pendingQueue || []).map(item => ({
         id: item.id, label: item.text.split('\n')[0].slice(0, 120), editable: true, local: true
       })),
@@ -608,12 +606,7 @@ export function activate(context: vscode.ExtensionContext): void {
   type DesktopSettings = Awaited<ReturnType<typeof loadDesktopSettings>>
   let desktopSettingsPromise: Promise<DesktopSettings> | undefined
   let desktopSettingsCache: DesktopSettings | undefined
-  let pluginSettingsCache: Record<string, unknown> | undefined
-  async function ensurePluginSettings(): Promise<Record<string, unknown>> {
-    pluginSettingsCache ??= await loadPluginSettings()
-    return pluginSettingsCache
-  }
-  void ensurePluginSettings()
+  let settingsWrite: ReturnType<typeof savePluginSettings> = Promise.resolve(null)
   function desktopSettings(): Promise<DesktopSettings> {
     desktopSettingsPromise ||= loadDesktopSettings()
       .then(settings => { desktopSettingsCache = settings; return settings })
@@ -670,7 +663,8 @@ export function activate(context: vscode.ExtensionContext): void {
     if (!directSession?.pending) {
       directSession = { pending: true, models: [], model: undefined, history: [], rows: [], blocks: new Map(), busy: false, pendingQueue: [], taskPaused: false, steerText: undefined }
     }
-    await ensurePluginSettings()
+    await settingsWrite
+    const mode = await loadPermissionMode()
     if (clientInstance !== directClient) return
     await commands.executeCommand('pluginDeep.chat.focus')
     disconnect()
@@ -692,7 +686,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const model = preferred || models.find(entry => entry.reasoning && isFreeModel(entry)) ||
       models.find(entry => entry.reasoning) || models[0]
     directSession = {
-      models, model, effortId: defaultEffort(model), mode: 'approval-required',
+      models, model, effortId: defaultEffort(model), mode,
       history: [], rows: [], blocks: new Map(), busy: false, pendingQueue: [], taskPaused: false, steerText: undefined
     }
     await restorePiSession(directSession, currentFolder())
@@ -769,7 +763,7 @@ export function activate(context: vscode.ExtensionContext): void {
   async function approveTool(session: DirectSession, name: string, args: unknown): Promise<boolean> {
     const kind = (TOOL_KIND as Record<string, 'read' | 'write' | 'command'>)[name] || 'command'
     if (kind === 'read') return true
-    const mode = session.mode || pluginSettingsCache?.permissionMode || 'approval-required'
+    const mode = session.mode ?? 'approval-required'
     if (mode === 'full-access') return true
     if (kind === 'write' && (mode === 'auto' || mode === 'auto-accept-edits')) return true
     const allow = t('Autoriser')
@@ -1219,10 +1213,14 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       case 'mode': {
         const session = directSession
-        if (!session?.model || session.busy || typeof data.text !== 'string' || !DIRECT_MODES.includes(data.text as DirectMode) || session.mode === data.text) return
-        const mode = data.text as DirectMode
+        const mode = permissionMode(data.text)
+        if (!session?.model || session.busy || !mode) return
         session.mode = mode
-        pluginSettingsCache = await savePluginSettings({ permissionMode: mode }) || pluginSettingsCache
+        const write = settingsWrite.then(() => savePluginSettings({ permissionMode: mode }))
+        settingsWrite = write
+        const saved = await write
+        if (session !== directSession || write !== settingsWrite) return
+        if (!saved) void window.showWarningMessage(t('Mode appliqué pour cette session. Impossible de sauvegarder les autorisations pour le prochain démarrage.'))
         return post({ state: directState() })
       }
       case 'files': {
@@ -1365,10 +1363,6 @@ export function activate(context: vscode.ExtensionContext): void {
         session.piMessageIds = []
         session.lastUsageInput = undefined
         session.turnId = undefined
-        const configuredMode = pluginSettingsCache?.permissionMode
-        if (typeof configuredMode === 'string' && DIRECT_MODES.includes(configuredMode as DirectMode)) {
-          session.mode = configuredMode as DirectMode
-        }
         return post({ reset: true, state: directState(), messages: session.rows })
       }
       case 'history': {
