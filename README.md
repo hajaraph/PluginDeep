@@ -23,7 +23,7 @@ The **DeepAI direct** button opens browser sign-in and saves the account key in 
 - `src/shared/` contains file references, Markdown and shared helpers.
 - `media/` holds the webview and its static assets. `test/` mirrors the source areas.
 
-The source is TypeScript and the runtime bundle uses CommonJS for VS Code. The repository does not record why the project started in JavaScript. Directly loading JavaScript avoided a compiler step early on. Now, tsc checks the source types and esbuild bundles it for distribution. The VS Code API types are pinned to the declared minimum editor version. Tests remain JavaScript and use tsx to load the TypeScript modules.
+TypeScript checks the extension and dependency declarations with `module: Preserve` and `moduleResolution: Bundler` because esbuild resolves the imports. esbuild produces a single CommonJS bundle targeting Node 18 for VS Code. The VS Code API types match the minimum supported editor version. The JavaScript tests use tsx to load the TypeScript modules.
 
 Run npm run typecheck to check types, npm run compile to typecheck and create the runtime bundle, npm test to run the tests, or npm run package to build and package a VSIX in dist/.
 
@@ -102,18 +102,18 @@ Releases are built by the workflow [`.github/workflows/release.yml`](.github/wor
 
 ```bash
 npm ci
-node --test
-npx --yes @vscode/vsce@3 package
+npm test
+npm run package
 ```
 
-The generated file takes the version from `package.json`: `plugin-deep-<version>.vsix`.
+The `vscode:prepublish` hook checks types and builds the bundle before packaging. The output is `dist/plugin-deep-<version>.vsix`, using the version from `package.json`.
 
 ### Publish a New Version
 
 1. Increment `version` in `package.json` and `package-lock.json`, then update the title and the download link at the top of this README.
 2. Create the release notes in `.github/release/v<version>.md` (for example `.github/release/v0.7.40.md`), based on the template `.github/release/release.md`. This versioned file is published as-is as the GitHub Release notes; if it is missing, the workflow falls back on the template.
 3. Commit, then create and push the matching tag: `git tag v<version> && git push origin v<version>`.
-4. The workflow verifies that the tag matches exactly `version` in `package.json`, reruns `node --test`, builds the VSIX, and attaches it to the GitHub Release `v<version>`.
+4. The workflow verifies that the tag matches exactly `version` in `package.json`, reruns `npm test`, builds the VSIX, and attaches it to the GitHub Release `v<version>`.
 
 The workflow can also be run manually from the **Actions** tab (*Release VSIX â†’ Run workflow*): without "publish release", it just builds the VSIX as a downloadable artifact.
 
@@ -121,7 +121,7 @@ The workflow can also be run manually from the **Actions** tab (*Release VSIX â†
 
 Tested with DeepAI Code 0.3.59 and VSCodium 1.143 under Windows, in an isolated profile. The host must have native WebSocket. The local protocol may evolve with Desktop. The loaded thread history is limited to the recent messages provided by the server.
 
-Run `node --test` at the root. The tests use no paid model.
+Run `npm test` at the root. The tests use no paid model.
 
 ---
 

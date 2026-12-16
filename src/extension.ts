@@ -1,13 +1,12 @@
-const vscode: typeof import('vscode') = require('vscode')
-const { basename, join } = require('node:path')
-const { randomBytes } = require('node:crypto')
-const { readFileSync } = require('node:fs')
-const { appendFile, mkdir, readdir, readFile, stat, unlink, writeFile } = require('node:fs/promises')
-import type * as VSCode from 'vscode'
-import type { ApiMessage, FunctionCall, ImageAttachment, UpstreamModel } from './types.ts'
+import * as vscode from 'vscode'
+import { basename, join } from 'node:path'
+import { randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { appendFile, mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
+import type { ApiMessage, ImageAttachment, UpstreamModel } from './types.ts'
 import { markdownFileLink, renderMarkdown } from './shared/markdown.ts'
 import { projectFiles, fileReference, folderReference, resolveFolderMention, resolveMention, type FileReference } from './shared/composer.ts'
-import { getToolContext, TOOL_KIND, executeTool, resolveInside, type ToolContext } from './agent/tools.ts'
+import { getToolContext, TOOL_KIND, executeTool, resolveInside } from './agent/tools.ts'
 import { contextTokens, tokenUsage, SUMMARY_PREFIX, piSessionsDir, parsePiSession, sessionHeader, newSessionId, piEntry, piUserEntry, piAssistantEntry, piToolResultEntry, titleFromContent, type PiEntry } from './agent/pi-history.ts'
 import { profileForModel, loadAgentsContext, loadSkills, skillCatalog, expandSkillMentions, skillTool, loadSkillBlock, type Profile, type SkillEntry } from './agent/agent-context.ts'
 import { formatSelection } from './shared/helpers.ts'
@@ -15,10 +14,10 @@ import { DEEPAI_SECRET_KEY, parseAccount, startDeepAISignIn, type DeepAIAccount,
 import { thinkActivity } from './agent/think-activity.ts'
 import { ModelCatalog } from './deepai/model-catalog.ts'
 import { DeepAIClient, defaultEffort, detectMachineFingerprint, effortsForModel, isFreeModel } from './deepai/deepai-client.ts'
-import { compactionFor, loadDesktopSettings, type ClientSettings, type PiSettings } from './config/desktop-settings.ts'
+import { compactionFor, loadDesktopSettings } from './config/desktop-settings.ts'
 import { loadPluginSettings, savePluginSettings } from './config/plugin-settings.ts'
 import { connectMcp, mcpTurn, type McpConnection, type McpToolEntry } from './agent/mcp-client.ts'
-const english = require('../media/en.json')
+import english from '../media/en.json'
 type DirectMode = 'approval-required' | 'auto' | 'auto-accept-edits' | 'full-access'
 type Attachment = ImageAttachment & { name: string }
 interface MessageRow {
@@ -61,7 +60,6 @@ interface DirectSession {
   imageRetried?: boolean
 }
 interface FileIndex { cwd: string; time: number; paths: Promise<Set<string>>; folders?: Set<string> }
-interface ModelPickerItem { label: string; description: string; detail: string; model: UpstreamModel }
 interface DirectError extends Error { code?: string; status?: number; refreshAt?: Date }
 interface ToolArguments extends Record<string, unknown> {
   path?: string
@@ -104,18 +102,18 @@ interface WebviewMessage extends Record<string, unknown> {
 }
 const DIRECT_MODES: DirectMode[] = ['approval-required', 'auto', 'auto-accept-edits', 'full-access']
 
-function activate(context: VSCode.ExtensionContext): void {
+export function activate(context: vscode.ExtensionContext): void {
   const { window, workspace, commands, env, Uri } = vscode
   const media = Uri.joinPath(context.extensionUri, 'media')
   const locale = /^fr(?:-|$)/i.test(env.language) ? 'fr' : 'en-US'
-  const translations = locale === 'fr' ? {} : english
+  const translations: Record<string, string> = locale === 'fr' ? {} : english
   const t = (text: string): string => translations[text] ?? text
-  let view: VSCode.WebviewView | undefined
+  let view: vscode.WebviewView | undefined
   let directLogin: SignInSession | undefined
   let directClient: DeepAIClient | undefined
   let modelCatalog: InstanceType<typeof ModelCatalog> | undefined
   let directSession: DirectSession | undefined
-  let directOutput: VSCode.OutputChannel | undefined
+  let directOutput: vscode.OutputChannel | undefined
   let fileIndex: FileIndex | undefined
   const mcpCatalogs = new Map<string, Promise<McpConnection>>()
   let generation = 0
@@ -147,7 +145,7 @@ function activate(context: VSCode.ExtensionContext): void {
     return folder?.uri.scheme === 'file' ? folder.uri.fsPath : undefined
   }
 
-  function openRoot(cwd: string | undefined): VSCode.Uri | undefined {
+  function openRoot(cwd: string | undefined): vscode.Uri | undefined {
     if (!cwd || !workspace.isTrusted) return
     const root = Uri.file(cwd)
     return workspace.getWorkspaceFolder(root) && root
@@ -349,6 +347,7 @@ function activate(context: VSCode.ExtensionContext): void {
   }
 
   function directState() {
+    const folder = currentFolder()
     const session = directSession
     const unavailable = Boolean(session?.model && !session.models.includes(session.model))
     const model = unavailable ? undefined : session?.model
@@ -359,7 +358,7 @@ function activate(context: VSCode.ExtensionContext): void {
       sending: false, running: Boolean(session?.busy), runId: session?.turnId,
       phase: session?.busy ? 'waiting' : undefined,
       model: model?.name || model?.id, provider: t('DeepAI direct'),
-      project: currentFolder() ? basename(currentFolder()) : t('DeepAI direct'),
+      project: folder ? basename(folder) : t('DeepAI direct'),
       title: t('DeepAI direct'),
       needsAccount: false, unavailable,
       modelsExpireAt: modelCatalog?.expires,
@@ -476,13 +475,14 @@ function activate(context: VSCode.ExtensionContext): void {
   }
 
   function piAppendEntry(session: DirectSession, entry: PiEntry | undefined): void {
-    if (!session.piFile || !entry) return
+    const file = session.piFile
+    if (!file || !entry) return
     session.piLastId = entry.id
     if (entry.type === 'message') (session.piMessageIds ||= []).push(entry.id)
     const line = JSON.stringify(entry) + '\n'
     session.piQueue = (session.piQueue || Promise.resolve())
-      .then(() => appendFile(session.piFile, line, 'utf8'))
-      .catch(() => { session.piFile = undefined })
+      .then(() => appendFile(file, line, 'utf8'))
+      .catch(() => { if (session.piFile === file) session.piFile = undefined })
   }
 
   async function piEnsureSession(session: DirectSession, root: string | undefined): Promise<void> {
@@ -529,7 +529,7 @@ function activate(context: VSCode.ExtensionContext): void {
       // envoyé au modèle mais ne s’affiche pas comme un message de l’utilisateur.
       if (message.role === 'user' && String(message.content || '').startsWith(SUMMARY_PREFIX)) continue
       const id = randomBytes(16).toString('hex')
-      const images = (message.images || []).map((image, index) => ({
+      const images = (message.images || []).map((_, index) => ({
         id: id + ':' + index, name: 'Image ' + (index + 1)
       }))
       if (message.images?.length) (session.previewImages ||= new Map()).set(id, message.images)
@@ -618,7 +618,6 @@ function activate(context: VSCode.ExtensionContext): void {
   }
 
   function sessionSkills(session: DirectSession, root: string | undefined, profile: Profile): Promise<SkillEntry[]> {
-    if (!root) return Promise.resolve([])
     const key = JSON.stringify([root, profile])
     if (!session.skillsCache || session.skillsKey !== key) {
       session.skillsKey = key
@@ -727,7 +726,7 @@ function activate(context: VSCode.ExtensionContext): void {
   }
 
   async function agentSystemPrompt(root: string | undefined, guidance: string, skills: SkillEntry[], profile: Profile): Promise<string> {
-    const context = root ? await loadAgentsContext(root, { profile }).catch(() => '') : ''
+    const context = await loadAgentsContext(root, { profile }).catch(() => '')
     return [
       'You are Plugin Deep, a coding agent. Answer briefly in the user’s language.',
       root ? `Workspace folder: ${root}.` : 'No workspace folder is open. File tools are unavailable.',
@@ -1438,4 +1437,3 @@ function activate(context: VSCode.ExtensionContext): void {
   register('chatOpen', () => commands.executeCommand('pluginDeep.chat.focus'))
 }
 
-module.exports = { activate }

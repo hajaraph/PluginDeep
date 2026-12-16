@@ -1,5 +1,5 @@
-const { basename, relative, isAbsolute, join, sep } = require('node:path')
-const { realpath, stat } = require('node:fs/promises')
+import { basename, relative, isAbsolute, join, sep } from 'node:path'
+import { realpath, stat } from 'node:fs/promises'
 import type { Uri } from 'vscode'
 
 export interface FileReference {

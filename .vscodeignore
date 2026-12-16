@@ -1,4 +1,5 @@
 .github/**
+release-notes.md
 .gitignore
 .codegraph/**
 rea/**

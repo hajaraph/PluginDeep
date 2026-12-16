@@ -1,6 +1,6 @@
-const { randomBytes, randomUUID } = require('node:crypto')
-const { homedir } = require('node:os')
-const { join } = require('node:path')
+import { randomBytes, randomUUID } from 'node:crypto'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import type { ApiMessage, FunctionCall, ImageAttachment, JsonRecord, UsageRecord } from '../types.ts'
 
 type PiContentBlock =
@@ -103,13 +103,13 @@ function contentText(content: unknown): string {
 }
 
 // Blocs image de pi : { type: 'image', data: base64, mimeType }.
-function imageBlocks(content: unknown): ImageAttachment[] {
+function imageBlocks(content: unknown): Extract<PiContentBlock, { type: 'image' }>[] {
   if (!Array.isArray(content)) return []
   return content
     .filter((block): block is { type: 'image'; data: string; mimeType: string } => Boolean(block && typeof block === 'object' &&
       (block as { type?: unknown }).type === 'image' && typeof (block as { data?: unknown }).data === 'string' &&
       (block as { data: string }).data && typeof (block as { mimeType?: unknown }).mimeType === 'string'))
-    .map(block => ({ data: block.data, mimeType: block.mimeType }))
+    .map(block => ({ type: 'image', data: block.data, mimeType: block.mimeType }))
 }
 
 // Instructions ajoutées aux anciennes versions dans le texte utilisateur (FR/EN) :

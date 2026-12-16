@@ -1,5 +1,5 @@
-const { createHash } = require('node:crypto')
-const { normalizeModel } = require('./deepai-client.ts')
+import { createHash } from 'node:crypto'
+import { normalizeModel } from './deepai-client.ts'
 import type { Memento } from 'vscode'
 import type { UpstreamModel } from '../types.ts'
 

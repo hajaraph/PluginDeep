@@ -1,8 +1,9 @@
-const { createHash } = require('node:crypto')
-const { readFile } = require('node:fs/promises')
-const { homedir } = require('node:os')
-const { join, resolve } = require('node:path')
-const { profileDir } = require('./agent-context.ts')
+import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { profileDir } from './agent-context.ts'
+import type { Client as McpSdkClient } from '@modelcontextprotocol/sdk/client/index.js' with { 'resolution-mode': 'import' }
 import type { ToolDefinition } from '../types.ts'
 
 const MAX_RESULT_CHARS = 50000
@@ -24,14 +25,6 @@ export interface McpServerDefinition {
   timeout?: number
 }
 interface McpTool { name: string; description?: string; inputSchema: Record<string, unknown> }
-interface McpToolResult { content?: Array<{ type?: string; text?: string; mimeType?: string; resource?: { text?: string } }>; structuredContent?: unknown; isError?: boolean }
-interface McpSdkClient {
-  connect(transport: unknown, options?: JsonObject): Promise<void>
-  getServerCapabilities(): { resources?: unknown; tools?: unknown } | undefined
-  listTools(params: { cursor?: string }, options?: JsonObject): Promise<{ tools: McpTool[]; nextCursor?: string }>
-  callTool(params: { name: string; arguments: Record<string, unknown> }, progress?: undefined, options?: JsonObject): Promise<McpToolResult>
-  close(): Promise<void>
-}
 export interface McpToolEntry {
   def: ToolDefinition
   exposure: string
@@ -96,15 +89,15 @@ function parseMcpConfig(raw: unknown): McpServerDefinition[] {
 async function loadMcpServers({ cwd, profile = 'pi', trusted = false, home = homedir(), agentDir = profileDir(profile) }: McpOptions = {}): Promise<McpServerDefinition[]> {
   const files = [join(home, '.agents', 'mcp.json'), join(agentDir, 'mcp.json')]
   if (profile === 'pi' && trusted && cwd) files.push(join(cwd, '.pi', 'mcp.json'))
-  const merged = new Map()
+  const merged = new Map<string, JsonObject>()
   for (const file of files) {
     let raw
     try { raw = JSON.parse(await readFile(file, 'utf8')) } catch { continue }
     const servers = isRecord(raw) && isRecord(raw.mcpServers) ? raw.mcpServers : {}
     for (const [name, entry] of Object.entries(servers)) {
       if (!isRecord(entry)) continue
-      if (merged.has(name) && !('command' in entry || 'url' in entry || 'type' in entry)) {
-        const base = merged.get(name)
+      const base = merged.get(name)
+      if (base && !('command' in entry || 'url' in entry || 'type' in entry)) {
         for (const key of ['enabled', 'exposure', 'toolExposure']) {
           if (Object.hasOwn(entry, key)) base[key] = entry[key]
         }
@@ -132,11 +125,12 @@ function toolExposure(def: McpServerDefinition, name: string, profile: Profile):
   return def.exposure || (profile === 'dsh' ? 'direct' : 'deferred')
 }
 
-function formatMcpResult(result: McpToolResult): string {
+function formatMcpResult(result: JsonObject): string {
   const parts: string[] = []
-  for (const block of result?.content || []) {
-    if (block?.type === 'text' && typeof block.text === 'string') parts.push(block.text)
-    else if (block?.type === 'resource' && typeof block.resource?.text === 'string') parts.push(block.resource.text)
+  for (const block of Array.isArray(result?.content) ? result.content : []) {
+    if (!isRecord(block)) continue
+    if (block.type === 'text' && typeof block.text === 'string') parts.push(block.text)
+    else if (block.type === 'resource' && isRecord(block.resource) && typeof block.resource.text === 'string') parts.push(block.resource.text)
     else if (block?.type === 'image') parts.push('[image ' + (block.mimeType || '') + ']')
     else if (block) parts.push('[' + String(block.type || 'resource') + ']')
   }
@@ -154,7 +148,6 @@ class McpClient {
   private readonly cwd: string
   private readonly timeout: number
   private readonly callTimeout: number
-  private transport?: unknown
   private client?: McpSdkClient
   resources = false
 
@@ -166,19 +159,20 @@ class McpClient {
   }
 
   async start() {
-    const { Client } = require('@modelcontextprotocol/sdk/client/index.js')
+    const { Client }: { Client: typeof McpSdkClient } = require('@modelcontextprotocol/sdk/client/index.js')
     const { command, args, env, cwd, url, headers } = this.def
+    let transport: Parameters<McpSdkClient['connect']>[0]
     if (url) {
       const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js')
-      this.transport = new StreamableHTTPClientTransport(url, { requestInit: { headers, redirect: 'error' } })
+      transport = new StreamableHTTPClientTransport(url, { requestInit: { headers, redirect: 'error' } })
     } else {
       const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js')
-      this.transport = new StdioClientTransport({
+      transport = new StdioClientTransport({
         command, args, env, cwd: resolve(this.cwd, cwd || '.'), stderr: 'ignore'
       })
     }
-    this.client = new Client({ name: 'plugin-deep', version: require('../../package.json').version }) as McpSdkClient
-    await this.client.connect(this.transport, { timeout: this.timeout })
+    this.client = new Client({ name: 'plugin-deep', version: require('../../package.json').version })
+    await this.client.connect(transport, { timeout: this.timeout })
     const capabilities = this.client.getServerCapabilities()
     this.resources = Boolean(capabilities?.resources)
     if (!capabilities?.tools) return []
@@ -204,8 +198,14 @@ class McpClient {
 
   async resource(method: ResourceMethod, params: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
     if (!this.client) throw new Error('Client MCP non démarré.')
-    const call = (this.client as unknown as Record<ResourceMethod, (params: Record<string, unknown>, options: JsonObject) => Promise<unknown>>)[method]
-    const result = await call(params, { signal, timeout: this.callTimeout })
+    const options = { signal, timeout: this.callTimeout }
+    if (method === 'readResource') {
+      if (typeof params.uri !== 'string') throw new Error('URI de ressource MCP manquante.')
+      const result = await this.client.readResource({ uri: params.uri }, options)
+      return formatMcpResult({ structuredContent: result })
+    }
+    const cursor = typeof params.cursor === 'string' ? params.cursor : undefined
+    const result = await this.client[method]({ cursor }, options)
     return formatMcpResult({ structuredContent: result })
   }
 

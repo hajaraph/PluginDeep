@@ -1,10 +1,10 @@
-const { execFile } = require('node:child_process')
-const { createHash, randomBytes } = require('node:crypto')
-const { readFile } = require('node:fs/promises')
-const { promisify } = require('node:util')
-const { setTimeout: delay } = require('node:timers/promises')
-const { modelUrl } = require('./deepai-auth.ts')
-import type { ApiMessage, ChatResult, FunctionCall, ImageAttachment, ToolDefinition, UpstreamModel, UsageRecord } from '../types.ts'
+import { execFile } from 'node:child_process'
+import { createHash, randomBytes } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { promisify } from 'node:util'
+import { setTimeout as delay } from 'node:timers/promises'
+import { modelUrl } from './deepai-auth.ts'
+import type { ApiMessage, ChatResult, ImageAttachment, ToolDefinition, UpstreamModel, UsageRecord } from '../types.ts'
 
 const execFileAsync = promisify(execFile)
 

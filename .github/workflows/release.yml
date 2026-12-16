@@ -90,13 +90,14 @@ jobs:
       - name: Installer les dépendances et lancer les tests
         run: |
           npm ci
-          node --test
+          npm test
 
       - name: Construire le VSIX
         env:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          npx --yes @vscode/vsce@3 package --out "plugin-deep-${VERSION}.vsix"
+          npm run package
+          mv "dist/plugin-deep-${VERSION}.vsix" .
           sha256sum "plugin-deep-${VERSION}.vsix" > SHA256SUMS.txt
           ls -lh "plugin-deep-${VERSION}.vsix" SHA256SUMS.txt
           cat SHA256SUMS.txt

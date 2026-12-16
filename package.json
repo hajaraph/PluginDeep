@@ -21,7 +21,8 @@
     "test": "tsx --test test",
     "typecheck": "tsc --noEmit",
     "compile": "npm run typecheck && node scripts/build.js",
-    "package": "npm run compile && node scripts/package.js"
+    "vscode:prepublish": "npm run compile",
+    "package": "node scripts/package.js"
   },
   "license": "MIT",
   "activationEvents": [
@@ -153,7 +154,6 @@
     "ui"
   ],
   "devDependencies": {
-    "@types/markdown-it": "^14.2.0",
     "@types/node": "^18.19.130",
     "@types/vscode": "1.85.0",
     "esbuild": "^0.28.2",

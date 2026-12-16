@@ -1,7 +1,7 @@
-const { readFile } = require('node:fs/promises')
-const { homedir } = require('node:os')
-const { join } = require('node:path')
-const { piHomeDir } = require('../agent/pi-history.ts')
+import { readFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { piHomeDir } from '../agent/pi-history.ts'
 
 interface JsonRecord {
   [key: string]: unknown

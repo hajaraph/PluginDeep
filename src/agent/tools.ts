@@ -1,7 +1,7 @@
-const { execFile } = require('node:child_process')
-const { access, constants, readFile, writeFile, mkdir, readdir, stat, realpath } = require('node:fs/promises')
-const { dirname, isAbsolute, join, normalize, relative, posix, win32 } = require('node:path')
-const { projectFiles } = require('../shared/composer.ts')
+import { execFile, type ExecFileException } from 'node:child_process'
+import { access, constants, readFile, writeFile, mkdir, readdir, stat, realpath } from 'node:fs/promises'
+import { dirname, isAbsolute, join, normalize, relative, posix, win32 } from 'node:path'
+import { projectFiles } from '../shared/composer.ts'
 import type { ToolDefinition } from '../types.ts'
 
 type ShellName = 'powershell' | 'pwsh' | 'cmd' | 'bash' | 'sh' | 'zsh' | 'fish'
@@ -384,7 +384,7 @@ async function detectTools(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, ex
   const path = win ? win32 : posix
   const dirs = (env.PATH || '').split(path.delimiter)
   const system = path.join(env.SystemRoot || 'C:\\Windows', 'System32')
-  const programs = [env.ProgramFiles, env['ProgramFiles(x86)']].filter(Boolean)
+  const programs = [env.ProgramFiles, env['ProgramFiles(x86)']].filter((dir): dir is string => Boolean(dir))
   const gitBins = programs.flatMap(base => [path.join(base, 'Git', 'bin'), path.join(base, 'Git', 'usr', 'bin')])
   const preferred: Partial<Record<ShellName, string[]>> = win ? {
     powershell: [path.join(system, 'WindowsPowerShell', 'v1.0')],
@@ -467,8 +467,8 @@ async function runCommandTool(args: ToolArgs, root: string, signal?: AbortSignal
   const options = { cwd: root, timeout, signal, windowsHide: true, windowsVerbatimArguments: shell === 'cmd', maxBuffer: 1024 * 1024, encoding: 'utf8' as const }
   const file = context.files.get(shell)
   if (!file) return `Erreur (run_command) : shell "${shell}" indisponible.`
-  const { error, stdout, stderr } = await new Promise<{ error: (NodeJS.ErrnoException & { killed?: boolean; signal?: NodeJS.Signals }) | null; stdout: string; stderr: string }>(resolve => {
-    execFile(file, SHELL_ARGS[shell](command), options, (error: NodeJS.ErrnoException | null, stdout: string, stderr: string) => resolve({ error, stdout, stderr }))
+  const { error, stdout, stderr } = await new Promise<{ error: ExecFileException | null; stdout: string; stderr: string }>(resolve => {
+    execFile(file, SHELL_ARGS[shell](command), options, (error, stdout, stderr) => resolve({ error, stdout, stderr }))
   })
   if (error?.code === 'ENOENT') {
     return `Erreur (run_command) : shell "${shell}" ou dossier de travail introuvable. Rechargez la fenêtre si les shells ont changé.`

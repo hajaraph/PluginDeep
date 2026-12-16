@@ -1,5 +1,5 @@
 import http = require('node:http')
-const { createHash, randomBytes, timingSafeEqual } = require('node:crypto')
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 
 export interface DeepAIAccount {
   apiKey: string

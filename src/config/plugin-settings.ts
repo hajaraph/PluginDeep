@@ -1,6 +1,6 @@
-const { mkdir, readFile, writeFile } = require('node:fs/promises')
-const { homedir } = require('node:os')
-const { join } = require('node:path')
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 
 // Réglages persistants de PluginDeep, comme ceux du Desktop, dans
 // ~/.deepai-code/userdata/plugin-deep/settings.json : ils survivent à la

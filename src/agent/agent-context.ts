@@ -1,9 +1,9 @@
-const { open, readFile, readdir, realpath, stat } = require('node:fs/promises')
-const { homedir } = require('node:os')
-const { basename, dirname, join, resolve } = require('node:path')
-const { parse } = require('yaml')
-const { piHomeDir } = require('./pi-history.ts')
-const { userdataDir } = require('../config/desktop-settings.ts')
+import { open, readFile, readdir, realpath, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { basename, dirname, join, resolve } from 'node:path'
+import { parse } from 'yaml'
+import { piHomeDir } from './pi-history.ts'
+import { userdataDir } from '../config/desktop-settings.ts'
 
 export type Profile = 'pi' | 'dsh'
 interface ModelIdentity { harness?: string; id?: string }
@@ -63,7 +63,7 @@ async function instructionsIn(dir: string, names: readonly string[] = contextNam
   }
 }
 
-async function loadAgentsContext(cwd: string, { profile = 'pi', agentDir = profileDir(profile), home = homedir() }: { profile?: Profile; agentDir?: string; home?: string } = {}): Promise<string> {
+async function loadAgentsContext(cwd: string | undefined, { profile = 'pi', agentDir = profileDir(profile), home = homedir() }: { profile?: Profile; agentDir?: string; home?: string } = {}): Promise<string> {
   const shared = await instructionsIn(join(home, '.agents'), ['AGENTS.md'])
   const global = await instructionsIn(agentDir, profile === 'dsh' ? ['AGENTS.md'] : contextNames)
   const dirs = profile === 'dsh' ? await projectDirs(cwd) : ancestors(cwd).reverse()
@@ -99,7 +99,7 @@ async function skillMetadata(path: string): Promise<SkillMetadata | undefined> {
   }
 }
 
-async function loadSkills(cwd: string, { profile = 'pi', agentDir = profileDir(profile), home = homedir() }: { profile?: Profile; agentDir?: string; home?: string } = {}): Promise<SkillEntry[]> {
+async function loadSkills(cwd: string | undefined, { profile = 'pi', agentDir = profileDir(profile), home = homedir() }: { profile?: Profile; agentDir?: string; home?: string } = {}): Promise<SkillEntry[]> {
   const found = new Map<string, SkillEntry>()
   const visited = new Set<string>()
   async function add(path: string, local: boolean): Promise<void> {
