@@ -158,7 +158,9 @@ function normalizeModel(raw) {
     maxTokens: typeof raw.maxTokens === 'number' ? raw.maxTokens : undefined,
     premier: raw.premier === true,
     api: typeof raw.api === 'string' ? raw.api : undefined,
-    theosPerRequest: typeof raw.theosPerRequest === 'string' ? raw.theosPerRequest : undefined
+    theosPerRequest: typeof raw.theosPerRequest === 'string' ? raw.theosPerRequest : undefined,
+    theosPerSecond: raw.theosPerSecond && typeof raw.theosPerSecond === 'object' && !Array.isArray(raw.theosPerSecond) ?
+      Object.fromEntries(Object.entries(raw.theosPerSecond).filter(([, value]) => typeof value === 'string')) : undefined
   }
 }
 

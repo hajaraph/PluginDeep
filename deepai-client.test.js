@@ -60,7 +60,7 @@ test('liste les modèles et sonde une nouvelle lane sur 426', async () => {
     return jsonResponse(200, {
       data: [
         { id: 'modele-a', name: 'Modèle A', reasoning: true, contextWindow: 320000, maxTokens: 64000, theosPerRequest: '0', input: ['text', 'image'] },
-        { id: 'modele-b', reasoning: false }
+        { id: 'modele-b', reasoning: false, theosPerRequest: '12', theosPerSecond: { input: '0.5', output: '1.2', bad: 3 } }
       ]
     })
   }
@@ -71,6 +71,10 @@ test('liste les modèles et sonde une nouvelle lane sur 426', async () => {
   assert.equal(client.lane, '9')
   assert.deepEqual(models.map(m => m.id), ['modele-a', 'modele-b'])
   assert.equal(models[0].contextWindow, 320000)
+  assert.equal(models[0].theosPerRequest, '0')
+  assert.equal(models[1].theosPerSecond.input, '0.5')
+  assert.equal(models[1].theosPerSecond.output, '1.2')
+  assert.equal(models[1].theosPerSecond.bad, undefined)
   assert.ok(lanesVues.includes('8') && lanesVues.includes('9'))
 })
 
