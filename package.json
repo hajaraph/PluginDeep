@@ -1,8 +1,9 @@
 {
   "name": "plugin-deep",
+  "type": "commonjs",
   "displayName": "PluginDeep",
   "description": "Chat indépendant pour DeepAI Code dans la barre latérale de VS Code et VSCodium sous Windows. Le panneau communique directement avec l’API DeepAI, sans lancer Desktop.",
-  "version": "0.7.55",
+  "version": "0.7.56",
   "publisher": "plugindeep",
   "engines": {
     "vscode": "^1.85.0"
@@ -10,15 +11,16 @@
   "categories": [
     "Other"
   ],
-  "main": "./extension.js",
+  "main": "./dist/extension.js",
   "icon": "media/logo.png",
   "repository": {
     "type": "git",
     "url": "https://github.com/hajaraph/PluginDeep"
   },
   "scripts": {
-    "test": "node --test",
-    "package": "npx --yes @vscode/vsce@3 package"
+    "test": "node --test test",
+    "compile": "node scripts/build.js",
+    "package": "node scripts/package.js"
   },
   "license": "MIT",
   "activationEvents": [
@@ -148,5 +150,8 @@
   },
   "extensionKind": [
     "ui"
-  ]
+  ],
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
 }

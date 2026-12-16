@@ -1,10 +1,10 @@
-# PluginDeep 0.7.55
+# PluginDeep 0.7.56
 
 Independent chat for DeepAI Code in the VS Code / VSCodium activity bar under Windows. The panel communicates directly with the DeepAI API; DeepAI Code Desktop is not required and is never launched. No web tab opens at startup.
 
 ## Installation and Startup
 
-1. Select the local `plugin-deep-0.7.55.vsix` file under **Extensions → … → Install from VSIX…**. Published builds are available on the [releases page](https://github.com/hajaraph/PluginDeep/releases).
+1. Select the local `dist/plugin-deep-0.7.56.vsix` file under **Extensions → … → Install from VSIX…**. Published builds are available on the [releases page](https://github.com/hajaraph/PluginDeep/releases).
 2. Open a trusted folder in a local Windows window, click **PluginDeep** in the activity bar, then **DeepAI direct**, and sign in (Google or Apple). Models are fetched automatically as soon as you are signed in.
 3. Open a trusted folder in a local Windows window and click **PluginDeep** in the activity bar.
 
@@ -13,6 +13,19 @@ The panel detects the server or starts it without a window, with the profile `~/
 ## Direct DeepAI mode (no Desktop)
 
 The **DeepAI direct** button opens browser sign-in and saves the account key in VS Code Secret Storage. **Chat direct** opens the model picker and streams replies. Reads run automatically. Writes, shell commands and MCP calls follow the permission level in the panel. Set `pluginDeep.agent.maxSteps` to limit tool calls per turn. The plugin saves conversations in Pi JSONL format under `~/.deepai-code/userdata/deepai/pi/deepai/sessions/` for both profiles.
+
+## Project layout
+
+- `src/extension.js` is the VS Code activation entry point.
+- `src/agent/` contains tool execution, MCP, skills, session history and task activity.
+- `src/deepai/` contains authentication, API requests and the model catalog.
+- `src/config/` reads Desktop and PluginDeep settings.
+- `src/shared/` contains file references, Markdown and shared helpers.
+- `media/` holds the webview and its static assets. `test/` mirrors the source areas.
+
+This project uses CommonJS JavaScript and Node's built-in test runner. The repository does not record why TypeScript was not chosen. JavaScript let VS Code load the extension without a type-compilation step when the project began. The current esbuild step bundles dependencies for distribution; it does not add type checking. TypeScript could now catch mistakes in VS Code API calls and shared session data. A migration should include @types/vscode, a separate tsc --noEmit check, and an explicit build output. The current source remains JavaScript while the runtime bundle stays compatible with VS Code.
+
+Run npm run compile to create the runtime bundle, npm test to run the tests, or npm run package to build and package a VSIX in dist/.
 
 ### Live activity and models
 
