@@ -88,15 +88,14 @@ test('run_command exécute et rapporte le code de sortie', async t => {
 test('les descriptions orientent vers le bon outil pour chaque tâche', async () => {
   const { defs, guidance } = await getToolContext()
   const byName = Object.fromEntries(defs.map(def => [def.function.name, def.function.description]))
-  assert.match(byName.read_file, /NEVER read files with run_command/)
-  assert.match(byName.edit_file, /default tool for any change to an existing file/)
-  assert.match(byName.write_file, /edit_file instead for targeted changes/)
-  assert.match(byName.list_files, /Do NOT use it to read file contents/)
-  assert.match(byName.search, /use list_files to find files by name/i)
-  assert.match(byName.run_command, /NEVER use it to read, list, search, create, or edit files/)
-  assert.match(guidance, /Known file to inspect -> read_file/)
-  assert.match(guidance, /Unknown text, symbol, or code location -> search/)
-  assert.match(guidance, /Targeted change to an existing file -> read_file first, then edit_file/)
+  assert.match(byName.read_file, /discovered skills/)
+  assert.match(byName.edit_file, /one exact match/)
+  assert.match(byName.write_file, /edit_file for targeted changes/)
+  assert.match(byName.list_files, /name or glob/)
+  assert.match(byName.search, /file contents/)
+  assert.match(byName.run_command, /default shell/)
+  assert.doesNotMatch(guidance, /Tool selection rules|read_file|write_file|edit_file/)
+  assert.match(guidance, /Available shells/)
 })
 
 test('les alias de paramètres courants sont normalisés', async t => {

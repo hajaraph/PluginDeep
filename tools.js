@@ -1,6 +1,6 @@
 const { execFile } = require('node:child_process')
-const { access, constants, readFile, writeFile, mkdir, readdir, stat } = require('node:fs/promises')
-const { isAbsolute, join, normalize, relative, posix, win32 } = require('node:path')
+const { access, constants, readFile, writeFile, mkdir, readdir, stat, realpath } = require('node:fs/promises')
+const { dirname, isAbsolute, join, normalize, relative, posix, win32 } = require('node:path')
 const { projectFiles } = require('./composer')
 
 const MAX_READ_LINES = 200
@@ -10,7 +10,7 @@ const MAX_LIST = 200
 const MAX_SCAN = 20000
 
 const TOOL_KIND = {
-  read_file: 'read', list_files: 'read', search: 'read',
+  read_file: 'read', list_files: 'read', search: 'read', skill: 'read', tool_search: 'read',
   write_file: 'write', edit_file: 'write', run_command: 'command'
 }
 
@@ -19,7 +19,7 @@ const FILE_TOOLS = [
     type: 'function',
     function: {
       name: 'read_file',
-      description: 'Read a text file from the workspace with line numbers. Use this whenever you already know the file path; NEVER read files with run_command (cat, Get-Content, type, head, tail, sed). For large files use offset/limit; when output is truncated, the final note gives the next offset. Absolute paths are allowed only for agent files (SKILL.md, AGENTS.md, mcp.json under ~/.agents or ~/.pi/agent). Do not call list_files or search if you already know the exact path.',
+      description: 'Read a known text file with line numbers. Accepts workspace paths and absolute paths to discovered skills and their references. For large files use offset/limit and continue from the next offset in the result.',
       parameters: {
         type: 'object',
         properties: {
@@ -35,7 +35,7 @@ const FILE_TOOLS = [
     type: 'function',
     function: {
       name: 'edit_file',
-      description: 'Modify an existing file by replacing exactly one occurrence of old_text with new_text. This is the default tool for any change to an existing file: read the relevant lines with read_file first, then pass an exact unique snippet as old_text. Do NOT rewrite a whole existing file with write_file or shell commands (sed, redirection) for a targeted change. old_text must match exactly once including whitespace; include more surrounding lines if it is not unique.',
+      description: 'Replace one exact match in an existing file. Use read_file to identify a unique old_text, including whitespace and enough surrounding lines.',
       parameters: {
         type: 'object',
         properties: {
@@ -51,7 +51,7 @@ const FILE_TOOLS = [
     type: 'function',
     function: {
       name: 'write_file',
-      description: 'Create a new workspace file, or intentionally replace an entire file when a full rewrite is truly needed. Use edit_file instead for targeted changes to an existing file. Parent directories are created automatically. Do not use run_command to create or overwrite files.',
+      description: 'Create or replace an entire workspace file, creating parent directories if needed. Use edit_file for targeted changes.',
       parameters: {
         type: 'object',
         properties: {
@@ -66,7 +66,7 @@ const FILE_TOOLS = [
     type: 'function',
     function: {
       name: 'list_files',
-      description: 'List workspace file paths to discover what exists. Use this when you do not know the path or file name; filter with path (subfolder) and/or pattern (glob such as "src/**/*.js"). Do NOT use it to read file contents (use read_file) or to find text inside files (use search).',
+      description: 'Find workspace file paths by name or glob, optionally within a subfolder. Returns up to 200 paths.',
       parameters: {
         type: 'object',
         properties: {
@@ -81,7 +81,7 @@ const FILE_TOOLS = [
     type: 'function',
     function: {
       name: 'search',
-      description: 'Search text inside workspace files with a literal string or JavaScript regular expression. Use this when you need to locate code, a symbol, or text and do not know which file contains it; NEVER use run_command with grep, rg, Select-String, or findstr. Returns at most 30 matches as relativePath:line:text. Use list_files to find files by name, and read_file to inspect full surrounding context.',
+      description: 'Search workspace file contents for text or a JavaScript regular expression. Returns up to 30 matches as path:line:text.',
       parameters: {
         type: 'object',
         properties: {
@@ -99,7 +99,7 @@ function commandDefinition(host, shell, available) {
     type: 'function',
     function: {
       name: 'run_command',
-      description: `Run a command in the workspace root on ${host} (default shell: ${shell}). Use ONLY to execute code: tests, builds, package managers, git, scripts, or other CLI commands. NEVER use it to read, list, search, create, or edit files — use read_file, list_files, search, write_file, or edit_file instead. Output is capped; default timeout 120s, max 600s.`,
+      description: `Run tests, builds, scripts or other CLI commands in the workspace root on ${host} (default shell: ${shell}). Returns the exit code and capped output.`,
       parameters: {
         type: 'object',
         properties: {
@@ -117,19 +117,6 @@ function commandDefinition(host, shell, available) {
   }
 }
 
-const TOOL_RULES = [
-  'Tool selection rules (follow strictly, like Codex):',
-  '- Known file to inspect -> read_file. Never use run_command (cat, Get-Content, type, head, tail, sed) to read files.',
-  '- Unknown file name or path -> list_files (with path/pattern). Never use search or run_command to discover paths.',
-  '- Unknown text, symbol, or code location -> search. Never grep/rg/findstr via run_command, never read files in a loop.',
-  '- Targeted change to an existing file -> read_file first, then edit_file with an exact unique old_text. Never use write_file or shell redirection for a small patch.',
-  '- New file or intentional full rewrite -> write_file.',
-  '- Batch independent read/search/list calls in one reply, never repeat an identical call, and answer as soon as you have enough information.',
-  '- When a tool result mentions a next offset or remaining lines, continue reading that file instead of re-calling the same request.'
-].join('\n')
-
-// Lecture autorisée hors du projet : les fichiers des emplacements d'agents
-// IA ( ~/.agents et ~/.pi/agent : skills, AGENTS.md, mcp.json, packages ).
 function readableOutside(root, target) {
   const normalized = normalize(target).replaceAll('\\', '/').toLowerCase()
   const rel = relative(root, target).replaceAll('\\', '/')
@@ -229,7 +216,17 @@ function globToRegExp(pattern) {
   return new RegExp('^' + escaped + '$')
 }
 
-async function readFileTool(args, root) {
+async function skillResource(target, skills) {
+  for (const skill of skills) {
+    const dir = dirname(skill.path)
+    const rel = relative(dir, target)
+    if (!rel || isAbsolute(rel) || rel === '..' || rel.startsWith('..\\') || rel.startsWith('../')) continue
+    const [base, file] = await Promise.all([realpath(dir), realpath(target)])
+    return resolveInside(base, file).target
+  }
+}
+
+async function readFileTool(args, root, skills) {
   let target, rel
   if (typeof args.path === 'string' && isAbsolute(args.path)) {
     const normalized = normalize(args.path)
@@ -238,8 +235,8 @@ async function readFileTool(args, root) {
       target = inside.target
       rel = inside.rel
     } catch {
-      if (!readableOutside(root, normalized)) throw new Error('Chemin hors du projet : ' + args.path)
-      target = normalized
+      target = readableOutside(root, normalized) ? normalized : await skillResource(normalized, skills)
+      if (!target) throw new Error('Chemin hors du projet : ' + args.path)
       rel = args.path
     }
   } else {
@@ -412,15 +409,15 @@ async function detectTools(platform, env, executable = isExecutable) {
   const shell = priority.find(name => files.has(name)) || available[0]
   const host = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' }[platform] || platform
   const defs = [...FILE_TOOLS]
-  let guidance = TOOL_RULES + '\n'
+  let guidance
   if (shell) {
     defs.push(commandDefinition(host, shell, available))
-    guidance += `- run_command executes tests, builds and CLI tools on ${host}. Never use it for file operations. ` +
+    guidance = `run_command executes on ${host}. ` +
       `Use shell="auto" (${shell}). Available shells: ${available.join(', ')}. ` +
       `Use the selected shell's syntax directly, without wrapping it in another shell. ` +
       commandSyntax(shell, platform)
   } else {
-    guidance += `- No supported shell detected on ${host}. Command execution is unavailable.`
+    guidance = `No supported shell detected on ${host}. Command execution is unavailable.`
   }
   return { defs, guidance, files, shell }
 }
@@ -472,7 +469,7 @@ async function runCommandTool(args, root, signal) {
   return cap(`[code ${code}] [${shell}]${error?.killed ? ' (délai dépassé)' : ''}\n${output || '(aucune sortie)'}`)
 }
 
-async function executeTool(name, args, root, signal) {
+async function executeTool(name, args, root, signal, skills = []) {
   let parsed = args
   if (typeof parsed === 'string') {
     try { parsed = JSON.parse(parsed) } catch { parsed = {} }
@@ -480,7 +477,7 @@ async function executeTool(name, args, root, signal) {
   parsed = normalizeArgs(name, parsed || {})
   try {
     switch (name) {
-      case 'read_file': return await readFileTool(parsed, root)
+      case 'read_file': return await readFileTool(parsed, root, skills)
       case 'write_file': return await writeFileTool(parsed, root)
       case 'edit_file': return await editFileTool(parsed, root)
       case 'list_files': return await listFilesTool(parsed, root)

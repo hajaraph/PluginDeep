@@ -6,14 +6,14 @@ const { markdownFileLink, renderMarkdown } = require('./markdown')
 const { projectFiles, fileReference, folderReference, resolveFolderMention, resolveMention } = require('./composer')
 const { getToolContext, TOOL_KIND, executeTool, resolveInside } = require('./tools')
 const { appendFile, mkdir, readdir, readFile, stat, unlink, writeFile } = require('node:fs/promises')
-const { homedir } = require('node:os')
-const { SUMMARY_PREFIX, piHomeDir, piSessionsDir, parsePiSession, sessionHeader, newSessionId, piEntry, piUserEntry, piAssistantEntry, piToolResultEntry, titleFromContent } = require('./pi-history')
+const { SUMMARY_PREFIX, piSessionsDir, parsePiSession, sessionHeader, newSessionId, piEntry, piUserEntry, piAssistantEntry, piToolResultEntry, titleFromContent } = require('./pi-history')
+const { profileForModel, loadAgentsContext, loadSkills, skillCatalog, expandSkillMentions, skillTool, loadSkillBlock } = require('./agent-context')
 const { formatSelection } = require('./helpers')
 const { DEEPAI_SECRET_KEY, parseAccount, startDeepAISignIn } = require('./deepai-auth')
 const { DeepAIClient, defaultEffort, detectMachineFingerprint, effortsForModel, isFreeModel } = require('./deepai-client')
 const { compactionFor, loadDesktopSettings } = require('./desktop-settings')
 const { loadPluginSettings, savePluginSettings } = require('./plugin-settings')
-const { loadMcpServers, mcpFunctionName, McpStdioClient } = require('./mcp-client')
+const { connectMcp, mcpTurn } = require('./mcp-client')
 const english = require('./media/en.json')
 const DIRECT_MODES = ['approval-required', 'auto', 'auto-accept-edits', 'full-access']
 
@@ -24,10 +24,15 @@ function activate(context) {
   const translations = locale === 'fr' ? {} : english
   const t = text => translations[text] ?? text
   let view, directLogin, directClient, directSession, directOutput, fileIndex
-  let mcpPromise, mcpClients = new Map(), mcpToolDefs = []
+  const mcpCatalogs = new Map()
   let generation = 0
   context.subscriptions.push({ dispose: () => directLogin?.cancel() })
   context.subscriptions.push({ dispose: () => closeAllMcp() })
+  context.subscriptions.push(workspace.onDidSaveTextDocument(document => {
+    const name = basename(document.uri.fsPath)
+    if (name === 'mcp.json') void closeAllMcp()
+    if (directSession && name.endsWith('.md')) directSession.skillsCache = undefined
+  }))
 
   function register(id, action) {
     context.subscriptions.push(commands.registerCommand('pluginDeep.' + id, action))
@@ -381,9 +386,10 @@ function activate(context) {
         id: id + ':' + index, name: 'Image ' + (index + 1)
       }))
       if (message.images?.length) (session.previewImages ||= new Map()).set(id, message.images)
+      const text = message.displayText ?? message.content
       session.rows.push({
-        id, role: message.role, text: message.content,
-        markdownHtml: renderMarkdown(message.content, session.blocks, id, false),
+        id, role: message.role, text,
+        markdownHtml: renderMarkdown(text, session.blocks, id, false),
         model: message.role === 'assistant' ? (session.model.name || session.model.id) : undefined,
         ...(images.length ? { images } : {})
       })
@@ -420,7 +426,7 @@ function activate(context) {
         const file = join(dir, name)
         threads.push({
           id: name,
-          title: titleFromContent(firstUser?.content) || t('Nouvelle conversation'),
+          title: titleFromContent(firstUser?.displayText ?? firstUser?.content) || t('Nouvelle conversation'),
           updatedAt: (await stat(file)).mtime.toISOString(),
           selected: directSession?.piFile === file,
           busy: Boolean(directSession?.busy && directSession?.piFile === file)
@@ -456,160 +462,29 @@ function activate(context) {
     return [...models].sort((a, b) => (rank.get(a.id) ?? ids.length) - (rank.get(b.id) ?? ids.length))
   }
 
-  function skillFrontmatter(head, key) {
-    const match = head.match(new RegExp('^' + key + ':\\s*(.+)$', 'm'))
-    return match ? match[1].trim().replace(/^["']|["']$/g, '') : undefined
+  function sessionSkills(session, root, profile) {
+    const key = JSON.stringify([root, profile])
+    if (!session.skillsCache || session.skillsKey !== key) {
+      session.skillsKey = key
+      session.skillsCache = loadSkills(root, { profile }).catch(() => [])
+    }
+    return session.skillsCache
   }
 
-  async function loadSkills(cwd) {
-    const dirs = []
-    if (cwd) dirs.push(join(cwd, '.pi', 'skills'), join(cwd, '.agents', 'skills'))
-    dirs.push(join(homedir(), '.agents', 'skills'))
-    for (const root of [join(homedir(), '.agents', 'packages'), join(piHomeDir(), 'packages')]) {
-      let packages
-      try { packages = await readdir(root, { withFileTypes: true }) } catch { continue }
-      for (const pkg of packages) if (pkg.isDirectory()) dirs.push(join(root, pkg.name, 'skills'))
+  function ensureMcpTools(root, profile) {
+    const key = JSON.stringify([root, profile, workspace.isTrusted])
+    if (!mcpCatalogs.has(key)) {
+      const pending = connectMcp({ cwd: root, profile, trusted: workspace.isTrusted })
+        .catch(() => ({ entries: new Map(), failed: ['MCP'], close: () => {} }))
+      mcpCatalogs.set(key, pending)
     }
-    dirs.push(join(piHomeDir(), 'skills'), join(homedir(), '.pi', 'agent', 'skills'))
-    const found = new Map()
-    for (const dir of dirs) {
-      let entries
-      try { entries = await readdir(dir, { withFileTypes: true }) } catch { continue }
-      for (const entry of entries) {
-        if (!entry.isDirectory()) continue
-        const skillFile = join(dir, entry.name, 'SKILL.md')
-        let head
-        try { head = (await readFile(skillFile, 'utf8')).slice(0, 4096) } catch { continue }
-        const name = skillFrontmatter(head, 'name') || entry.name
-        if (found.has(name)) continue
-        found.set(name, {
-          name, displayName: name,
-          detail: (skillFrontmatter(head, 'description') || '').slice(0, 180),
-          local: Boolean(cwd && dir.startsWith(cwd)),
-          path: skillFile
-        })
-      }
-    }
-    return [...found.values()].sort((a, b) => a.name.localeCompare(b.name))
-  }
-
-  async function skillContent(session, name) {
-    if (!session.skillsCache) session.skillsCache = await loadSkills(currentFolder()).catch(() => [])
-    const skill = session.skillsCache.find(entry => entry.name === name) ||
-      session.skillsCache.find(entry => entry.name.toLowerCase() === String(name).toLowerCase())
-    if (!skill) return
-    if (!skill.content) {
-      try { skill.content = await readFile(skill.path, 'utf8') } catch { return }
-    }
-    return skill
-  }
-
-  function dshHomeDir() {
-    return join(homedir(), '.deepai-code', 'userdata', 'deepai', 'dsh')
-  }
-
-  async function loadAgentsContext(cwd) {
-    const paths = []
-    const seen = new Set()
-    const add = path => {
-      const key = path.toLowerCase()
-      if (seen.has(key)) return
-      seen.add(key)
-      paths.push(path)
-    }
-    add(join(homedir(), '.agents', 'AGENTS.md'))
-    add(join(piHomeDir(), 'AGENTS.md'))
-    add(join(dshHomeDir(), 'AGENTS.md'))
-    add(join(homedir(), '.pi', 'agent', 'AGENTS.md'))
-    if (cwd) {
-      add(join(cwd, 'AGENTS.md'))
-      add(join(cwd, '.agents', 'AGENTS.md'))
-      add(join(cwd, '.pi', 'AGENTS.md'))
-    }
-    const parts = []
-    let total = 0
-    for (const path of paths) {
-      let content
-      try { content = (await readFile(path, 'utf8')).trim() } catch { continue }
-      if (!content) continue
-      if (content.length > 20000) content = content.slice(0, 20000) + '\n…[tronqué]'
-      if (total + content.length > 60000) break
-      total += content.length
-      parts.push('<agents-md path="' + path.replaceAll('\\', '/') + '">\n' + content + '\n</agents-md>')
-    }
-    return parts.join('\n\n')
-  }
-
-  async function expandSkillMentions(session, text) {
-    if (!text || !session) return text
-    const names = []
-    for (const match of text.matchAll(/(?:^|\s)[/$]([\p{L}\p{N}][\p{L}\p{N}_.-]*)/gu)) {
-      const name = match[1].replace(/[.-]+$/, '')
-      if (name && !names.includes(name)) names.push(name)
-    }
-    if (!names.length) return text
-    let body = text
-    const leading = text.match(/^[/$]([\p{L}\p{N}][\p{L}\p{N}_.-]*)(?:\s+|$)/u)
-    if (leading) {
-      const first = await skillContent(session, leading[1].replace(/[.-]+$/, '')).catch(() => undefined)
-      if (first) body = text.slice(leading[0].length)
-    }
-    const blocks = []
-    const seenSkills = new Set()
-    for (const name of names) {
-      const skill = await skillContent(session, name).catch(() => undefined)
-      if (!skill || seenSkills.has(skill.name)) continue
-      seenSkills.add(skill.name)
-      const description = skill.detail ? '\n' + skill.detail : ''
-      blocks.push('[Skill: ' + skill.name + '] Chemin : ' + skill.path.replaceAll('\\', '/') +
-        description + '\nLis ce fichier avec read_file avant de suivre les instructions du skill.')
-    }
-    return blocks.length ? blocks.join('\n\n') + '\n\n---\n' + body : text
-  }
-
-  async function ensureMcpTools() {
-    if (mcpPromise) return mcpPromise
-    mcpPromise = (async () => {
-      const defs = await loadMcpServers().catch(() => [])
-      if (!defs.length) return mcpToolDefs
-      const cwd = currentFolder() || homedir()
-      const started = await Promise.allSettled(defs.map(async def => {
-        const client = new McpStdioClient(def, { cwd })
-        const tools = await client.start()
-        return { def, client, tools }
-      }))
-      for (const result of started) {
-        if (result.status !== 'fulfilled') continue
-        const { def, client, tools } = result.value
-        for (const tool of tools) {
-          if (!tool?.name) continue
-          const fnName = mcpFunctionName(def.name, tool.name)
-          if (mcpClients.has(fnName)) continue
-          mcpClients.set(fnName, { client, toolName: tool.name })
-          mcpToolDefs.push({
-            type: 'function',
-            function: {
-              name: fnName,
-              description: (tool.description || tool.name) + ' (MCP ' + def.name + ')',
-              parameters: tool.inputSchema && typeof tool.inputSchema === 'object'
-                ? tool.inputSchema
-                : { type: 'object', properties: {} }
-            }
-          })
-        }
-      }
-      return mcpToolDefs
-    })().catch(() => mcpToolDefs)
-    return mcpPromise
+    return mcpCatalogs.get(key)
   }
 
   function closeAllMcp() {
-    for (const { client } of mcpClients.values()) {
-      try { client.close() } catch { /* déjà fermé */ }
-    }
-    mcpClients.clear()
-    mcpToolDefs = []
-    mcpPromise = undefined
+    const pending = [...mcpCatalogs.values()]
+    mcpCatalogs.clear()
+    return Promise.allSettled(pending.map(async promise => (await promise).close()))
   }
 
   async function openDirectPanel() {
@@ -654,7 +529,7 @@ function activate(context) {
       directSession.mode = pluginSettingsCache.permissionMode
     }
     await restorePiSession(directSession, currentFolder())
-    void ensureMcpTools().catch(() => [])
+    void ensureMcpTools(currentFolder(), profileForModel(directSession.model))
     commands.executeCommand('setContext', 'pluginDeep.open', true)
     post({ reset: true, connection: 'online', state: directState(), messages: directSession.rows })
   }
@@ -702,15 +577,13 @@ function activate(context) {
       /(image|photo|screenshot|capture|pièce jointe|attachment)/i.test(String(text || ''))
   }
 
-  async function agentSystemPrompt(guidance) {
-    const folder = currentFolder()
-    const context = await loadAgentsContext(folder).catch(() => '')
-    return 'You are Plugin Deep, a coding agent. ' +
-      (folder ? `Workspace folder: ${folder}. ` : 'No workspace folder is open, so file tools are unavailable. ') +
-      'Use the provided tools to inspect and change workspace files and run commands when the task needs them.\n' +
-      (guidance ? guidance + '\n' : '') +
-      'Answer briefly, in the user\'s language.' +
-      (context ? '\n\nUser/agent instructions from AGENTS.md files (global locations like ~/.agents and the DeepAI Desktop pi/dsh homes first, then the workspace; they apply to this conversation):\n' + context : '')
+  async function agentSystemPrompt(root, guidance, skills, profile) {
+    const context = await loadAgentsContext(root, { profile }).catch(() => '')
+    return [
+      'You are Plugin Deep, a coding agent. Answer briefly in the user’s language.',
+      root ? `Workspace folder: ${root}.` : 'No workspace folder is open. File tools are unavailable.',
+      guidance, context, (root || profile === 'dsh') && skillCatalog(skills, profile)
+    ].filter(Boolean).join('\n\n')
   }
 
   function summarizeTool(name, args) {
@@ -829,26 +702,27 @@ function activate(context) {
       } : {})
     }
     const root = currentFolder()
-    const apiText = await expandSkillMentions(session, text).catch(() => text)
-    // Le texte affiché et enregistré reste le texte de l’utilisateur : l’instruction image
-    // n’est ajoutée qu’à la requête envoyée au modèle.
-    const userText = apiText
+    const profile = profileForModel(session.model)
+    const skills = await sessionSkills(session, root, profile)
+    const userText = await expandSkillMentions(skills, text, profile)
     session.rows.push(userRow)
     const apiImages = images.map(({ data, mimeType }) => ({ type: 'image', data, mimeType }))
     if (apiImages.length) (session.previewImages ||= new Map()).set(userId, apiImages)
-    session.history.push(apiImages.length ? { role: 'user', content: userText, images: apiImages } : { role: 'user', content: apiText })
+    session.history.push({ role: 'user', content: userText, displayText: text, ...(apiImages.length ? { images: apiImages } : {}) })
     post({ sent: true, state: directState(), messages: [userRow] })
     await piEnsureSession(session, root)
-    if (session.piFile) piAppendEntry(session, piUserEntry(session.piLastId, userText, apiImages))
+    if (session.piFile) piAppendEntry(session, piUserEntry(session.piLastId, userText, apiImages, text))
     const turnId = randomBytes(16).toString('hex')
     session.turnId = turnId
     const turnStart = Date.now()
     await maybeCompact(session)
-    const [mcpDefs, localTools] = await Promise.all([
-      ensureMcpTools().catch(() => mcpToolDefs),
+    const [catalog, localTools] = await Promise.all([
+      ensureMcpTools(root, profile),
       root ? getToolContext() : { defs: [] }
     ])
-    const apiMessages = [{ role: 'system', content: await agentSystemPrompt(localTools.guidance) }, ...session.history]
+    const mcp = mcpTurn(catalog, text)
+    const hasSkillTool = profile === 'dsh' && skills.some(skill => !skill.manual)
+    const apiMessages = [{ role: 'system', content: await agentSystemPrompt(root, localTools.guidance, skills, profile) }, ...session.history]
     if (apiImages.length) {
       const last = apiMessages[apiMessages.length - 1]
       apiMessages[apiMessages.length - 1] = {
@@ -873,11 +747,11 @@ function activate(context) {
             id: steerId, role: 'user', text: steer,
             markdownHtml: renderMarkdown(steer, session.blocks, steerId, false), sentAt: Date.now()
           }
-          const steerApi = await expandSkillMentions(session, steer).catch(() => steer)
+          const steerApi = await expandSkillMentions(skills, steer, profile)
           session.rows.push(steerRow)
-          session.history.push({ role: 'user', content: steerApi })
+          session.history.push({ role: 'user', content: steerApi, displayText: steer })
           apiMessages.push({ role: 'user', content: steerApi })
-          if (session.piFile) piAppendEntry(session, piUserEntry(session.piLastId, steerApi))
+          if (session.piFile) piAppendEntry(session, piUserEntry(session.piLastId, steerApi, [], steer))
           post({ messages: [steerRow] })
         }
         const assistantId = randomBytes(16).toString('hex')
@@ -908,7 +782,7 @@ function activate(context) {
         }
         const result = await directClient.chat({
           model: session.model, effort: session.effortId, messages: apiMessages,
-          tools: [...localTools.defs, ...mcpDefs], signal: session.abort.signal,
+          tools: [...localTools.defs, ...(hasSkillTool ? [skillTool] : []), ...mcp.defs], signal: session.abort.signal,
           onReasoning: delta => {
             reasoning += delta
             const now = Date.now()
@@ -983,7 +857,7 @@ function activate(context) {
           const firstAsk = session.history.find(message =>
             message.role === 'user' && typeof message.content === 'string' &&
             message.content.trim() && !message.content.startsWith(SUMMARY_PREFIX))
-          const original = firstAsk ? '\n' + t('Demande initiale de l’utilisateur :') + ' ' + firstAsk.content.trim().slice(0, 600) : ''
+          const original = firstAsk ? '\n' + t('Demande initiale de l’utilisateur :') + ' ' + (firstAsk.displayText ?? firstAsk.content).trim().slice(0, 600) : ''
           apiMessages.push({
             role: 'user',
             content: t('Tu as répété le même appel d’outil sans résultat nouveau. Change d’approche : ne répète pas cet appel, utilise un autre outil ou des paramètres différents (par exemple list_files avec un pattern, ou search), puis continue jusqu’à accomplir la demande initiale.') + original
@@ -1025,10 +899,18 @@ function activate(context) {
             content = 'Refusé par l’utilisateur.'
             status = 'cancelled'
           } else {
-            const mcp = mcpClients.get(call.name)
-            content = mcp
-              ? await mcp.client.callTool(mcp.toolName, args, session.abort.signal).catch(error => 'Erreur (' + call.name + ') : ' + error.message)
-              : await executeTool(call.name, args, root, session.abort.signal)
+            const remote = catalog.entries.get(call.name)
+            if (call.name === 'tool_search') {
+              content = mcp.search(args?.query)
+            } else if (hasSkillTool && call.name === 'skill') {
+              const skill = skills.find(item => !item.manual && item.name === args?.name)
+              content = await loadSkillBlock(skill, profile) || 'Erreur (skill) : skill indisponible.'
+            } else if (remote) {
+              try { content = await remote.run(args, session.abort.signal) }
+              catch { content = 'Erreur MCP : appel impossible sur ' + call.name }
+            } else {
+              content = await executeTool(call.name, args, root, session.abort.signal, skills)
+            }
             if (call.name === 'run_command') {
               const match = content.match(/^\[code (\S+)\]/)
               if (match && /^\d+$/.test(match[1])) extra.exitCode = Number(match[1])
@@ -1036,10 +918,9 @@ function activate(context) {
               if (extra.exitCode !== 0) status = 'failed'
             } else if (call.name === 'read_file' && !content.startsWith('Erreur (')) {
               extra.readOutput = content
-              if (content.startsWith('Erreur (')) status = 'failed'
             } else {
               extra.output = content
-              if (content.startsWith('Erreur (')) status = 'failed'
+              if (/^Erreur (?:\(|MCP)/.test(content)) status = 'failed'
             }
           }
           if (extra.output === undefined && extra.readOutput === undefined) extra.output = content
@@ -1204,11 +1085,13 @@ function activate(context) {
       case 'commands': {
         const session = directSession
         if (!session) return post({ request: data.request, catalog: { skills: [], commands: [], tools: [] }, editor: [] })
-        if (!session.skillsCache) session.skillsCache = await loadSkills(currentFolder()).catch(() => [])
+        const root = currentFolder()
         const showSkills = (await desktopSettings()).client.showSkillsInSlashMenu !== false
-        const skills = showSkills ? session.skillsCache.map(({ content, ...skill }) => skill) : []
-        const mcpDefs = await ensureMcpTools().catch(() => mcpToolDefs)
-        return post({ request: data.request, catalog: { skills, commands: [], tools: mcpDefs.map(def => def.function.name) }, editor: [] })
+        const profile = profileForModel(session.model)
+        const skills = showSkills ? (await sessionSkills(session, root, profile)).filter(skill => skill.userInvocable) : []
+        const catalog = await ensureMcpTools(root, profile)
+        const hint = catalog.failed.length ? 'MCP indisponible · ' + catalog.failed.join(', ') : undefined
+        return post({ request: data.request, catalog: { skills, commands: [], tools: [...catalog.entries.keys()] }, hint, editor: [] })
       }
       case 'link': {
         if (typeof data.text !== 'string' || data.text.length > 4096) return

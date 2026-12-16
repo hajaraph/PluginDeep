@@ -6,6 +6,16 @@ rea/**
 *.tmp.js
 image.png
 .vscodeignore
+node_modules/**/*.map
+node_modules/**/*.d.ts
+node_modules/**/*.d.cts
+node_modules/**/*.d.mts
+node_modules/**/test/**
+node_modules/**/tests/**
+node_modules/zod/src/**
+node_modules/yaml/browser/**
+node_modules/@modelcontextprotocol/sdk/dist/esm/**
+node_modules/@modelcontextprotocol/sdk/dist/cjs/examples/**
 node_modules/highlight.js/es/**
 node_modules/highlight.js/scss/**
 node_modules/highlight.js/styles/**

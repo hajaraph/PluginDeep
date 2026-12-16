@@ -1,68 +1,80 @@
-const { spawn } = require('node:child_process')
 const { createHash } = require('node:crypto')
 const { readFile } = require('node:fs/promises')
 const { homedir } = require('node:os')
-const { join } = require('node:path')
-const { piHomeDir } = require('./pi-history')
+const { join, resolve } = require('node:path')
+const { profileDir } = require('./agent-context')
 
-// Client MCP (stdio, JSON-RPC ligne par ligne) pour les serveurs déclarés
-// dans ~/.agents/mcp.json (emplacement par défaut de tous les agents IA)
-// et dans le mcp.json de pi du Desktop, fusionnés par nom de serveur.
-
-const PROTOCOL_VERSION = '2025-03-26'
 const MAX_RESULT_CHARS = 50000
 
 function expandEnvVars(value, env = process.env) {
   return String(value).replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (all, name) => env[name] ?? all)
 }
 
+function expandStrings(values) {
+  const entries = Object.entries(values || {}).filter(([, value]) => typeof value === 'string')
+  return Object.fromEntries(entries.map(([name, value]) => [name, expandEnvVars(value)]))
+}
+
 function parseMcpConfig(raw) {
-  const servers = raw?.mcpServers
-  if (!servers || typeof servers !== 'object') return []
   const defs = []
-  for (const [name, entry] of Object.entries(servers)) {
-    if (!entry || typeof entry !== 'object') continue
-    if (entry.type && entry.type !== 'stdio') continue
-    if (typeof entry.command !== 'string' || !entry.command) continue
-    const env = {}
-    if (entry.env && typeof entry.env === 'object') {
-      for (const [key, value] of Object.entries(entry.env)) {
-        if (typeof value === 'string') env[key] = expandEnvVars(value)
-      }
-    }
-    defs.push({
-      name,
-      command: expandEnvVars(entry.command),
-      args: Array.isArray(entry.args) ? entry.args.filter(arg => typeof arg === 'string').map(arg => expandEnvVars(arg)) : [],
-      env
-    })
+  for (const [name, entry] of Object.entries(raw?.mcpServers || {})) {
+    if (!entry || typeof entry !== 'object' || entry.enabled === false || entry.disabled === true) continue
+    const def = { name }
+    if (typeof entry.command === 'string' && entry.command.trim() && (!entry.type || entry.type === 'stdio')) {
+      def.command = expandEnvVars(entry.command)
+      def.args = Array.isArray(entry.args) ? entry.args.filter(arg => typeof arg === 'string').map(arg => expandEnvVars(arg)) : []
+      def.env = expandStrings(entry.env)
+      if (typeof entry.cwd === 'string' && entry.cwd) def.cwd = expandEnvVars(entry.cwd)
+    } else if (typeof entry.url === 'string' && (!entry.type || ['http', 'streamable-http'].includes(entry.type))) {
+      try { def.url = new URL(expandEnvVars(entry.url)) } catch { continue }
+      if (!['https:', 'http:'].includes(def.url.protocol) || def.url.username || def.url.password) continue
+      def.headers = expandStrings(entry.headers)
+    } else continue
+    if (typeof entry.description === 'string') def.description = entry.description
+    if (typeof entry.exposure === 'string') def.exposure = entry.exposure
+    if (entry.toolExposure && typeof entry.toolExposure === 'object') def.toolExposure = entry.toolExposure
+    if (Number.isFinite(entry.timeout) && entry.timeout > 0) def.timeout = entry.timeout * 1000
+    defs.push(def)
   }
   return defs
 }
 
-async function loadMcpServers(paths) {
-  const files = paths || [
-    join(homedir(), '.agents', 'mcp.json'),
-    join(piHomeDir(), 'mcp.json')
-  ]
-  const byName = new Map()
+async function loadMcpServers({ cwd, profile = 'pi', trusted = false, home = homedir(), agentDir = profileDir(profile) } = {}) {
+  const files = [join(home, '.agents', 'mcp.json'), join(agentDir, 'mcp.json')]
+  if (profile === 'pi' && trusted && cwd) files.push(join(cwd, '.pi', 'mcp.json'))
+  const merged = new Map()
   for (const file of files) {
     let raw
     try { raw = JSON.parse(await readFile(file, 'utf8')) } catch { continue }
-    for (const def of parseMcpConfig(raw)) {
-      if (!byName.has(def.name)) byName.set(def.name, def)
+    for (const [name, entry] of Object.entries(raw?.mcpServers || {})) {
+      if (!entry || typeof entry !== 'object') continue
+      if (merged.has(name) && !('command' in entry || 'url' in entry || 'type' in entry)) {
+        const base = merged.get(name)
+        for (const key of ['enabled', 'exposure', 'toolExposure']) {
+          if (Object.hasOwn(entry, key)) base[key] = entry[key]
+        }
+      } else merged.set(name, entry)
     }
   }
-  return [...byName.values()]
+  return parseMcpConfig({ mcpServers: Object.fromEntries(merged) })
 }
 
 function mcpFunctionName(server, tool) {
-  let name = (server + '__' + tool).replace(/[^\w-]/g, '_')
-  if (name.length > 64) {
-    const hash = createHash('sha256').update(name).digest('hex').slice(0, 8)
-    name = name.slice(0, 55) + '-' + hash
+  const original = 'mcp__' + server + '__' + tool
+  const name = original.replace(/[^\w]/g, '_')
+  if (name.length <= 64) return name
+  return name.slice(0, 55) + '_' + createHash('sha256').update(original).digest('hex').slice(0, 8)
+}
+
+function toolExposure(def, name, profile) {
+  const overrides = def.toolExposure || {}
+  if (Object.hasOwn(overrides, name)) return overrides[name]
+  for (const [pattern, value] of Object.entries(overrides)) {
+    if (!pattern.includes('*')) continue
+    const regex = pattern.split('*').map(part => part.replace(/[.*+?^${()|[\]\\]/g, '\\$&')).join('.*')
+    if (new RegExp('^' + regex + '$').test(name)) return value
   }
-  return name
+  return def.exposure || (profile === 'dsh' ? 'direct' : 'deferred')
 }
 
 function formatMcpResult(result) {
@@ -82,147 +94,162 @@ function formatMcpResult(result) {
   return text
 }
 
-class McpStdioClient {
-  constructor(def, options = {}) {
+class McpClient {
+  constructor(def, { cwd, timeoutMs = 15000, callTimeoutMs = 60000 } = {}) {
     this.def = def
-    this.spawnImpl = options.spawn || spawn
-    this.cwd = options.cwd
-    this.timeoutMs = options.timeoutMs || 15000
-    this.callTimeoutMs = options.callTimeoutMs || 120000
-    this.nextId = 0
-    this.pending = new Map()
-    this.buffer = ''
-    this.stderr = ''
-    this.child = undefined
-    this.closed = false
+    this.cwd = cwd || homedir()
+    this.timeout = def.timeout || timeoutMs
+    this.callTimeout = def.timeout || callTimeoutMs
   }
 
-  start() {
-    if (this.child) return Promise.resolve(this.tools)
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.close()
-        reject(new Error('délai dépassé au démarrage'))
-      }, this.timeoutMs)
-      const done = error => {
-        clearTimeout(timer)
-        if (error) reject(error)
-        else resolve(this.tools)
-      }
-      let child
-      try {
-        child = this.spawnImpl(this.def.command, this.def.args, {
-          cwd: this.cwd, windowsHide: true,
-          env: { ...process.env, ...this.def.env }
-        })
-      } catch (error) { return done(error) }
-      this.child = child
-      child.stderr?.on('data', chunk => { this.stderr = (this.stderr + chunk).slice(-2000) })
-      child.stdout?.setEncoding('utf8')
-      child.stdout?.on('data', chunk => this.#onData(chunk))
-      child.on('error', error => { this.#failAll(error); done(error) })
-      child.on('exit', () => {
-        if (!this.closed) this.#failAll(new Error('serveur MCP arrêté'))
+  async start() {
+    const { Client } = require('@modelcontextprotocol/sdk/client/index.js')
+    const { command, args, env, cwd, url, headers } = this.def
+    if (url) {
+      const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js')
+      this.transport = new StreamableHTTPClientTransport(url, { requestInit: { headers, redirect: 'error' } })
+    } else {
+      const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js')
+      this.transport = new StdioClientTransport({
+        command, args, env, cwd: resolve(this.cwd, cwd || '.'), stderr: 'ignore'
       })
-      this.#request('initialize', {
-        protocolVersion: PROTOCOL_VERSION, capabilities: {},
-        clientInfo: { name: 'plugin-deep', version: '0.7.49' }
-      }).then(async result => {
-        this.serverInfo = result?.serverInfo
-        this.#notify('notifications/initialized', {})
-        const listed = await this.#request('tools/list', {})
-        this.tools = Array.isArray(listed?.tools) ? listed.tools : []
-        done()
-      }).catch(done)
-    })
+    }
+    this.client = new Client({ name: 'plugin-deep', version: require('./package.json').version })
+    await this.client.connect(this.transport, { timeout: this.timeout })
+    const capabilities = this.client.getServerCapabilities()
+    this.resources = Boolean(capabilities?.resources)
+    if (!capabilities?.tools) return []
+    const tools = []
+    const seen = new Set()
+    let cursor
+    do {
+      const page = await this.client.listTools(cursor ? { cursor } : {}, { timeout: this.timeout })
+      tools.push(...page.tools)
+      cursor = page.nextCursor
+      if (cursor && seen.has(cursor)) throw new Error('Curseur MCP répété')
+      seen.add(cursor)
+    } while (cursor)
+    return tools
   }
 
   async callTool(name, args = {}, signal) {
-    const result = await this.#request('tools/call', { name, arguments: args || {} }, signal, this.callTimeoutMs)
+    const result = await this.client.callTool({ name, arguments: args }, undefined,
+      { signal, timeout: this.callTimeout, resetTimeoutOnProgress: true })
     return formatMcpResult(result)
   }
 
-  close() {
-    this.closed = true
-    this.#failAll(new Error('serveur MCP fermé'))
-    try { this.child?.stdin?.end() } catch { /* déjà fermé */ }
-    try { this.child?.kill() } catch { /* déjà fermé */ }
-    this.child = undefined
+  async resource(method, params, signal) {
+    const result = await this.client[method](params, { signal, timeout: this.callTimeout })
+    return formatMcpResult({ structuredContent: result })
   }
 
-  #failAll(error) {
-    for (const pending of this.pending.values()) {
-      clearTimeout(pending.timer)
-      pending.onAbort?.()
-      pending.reject(error)
-    }
-    this.pending.clear()
-  }
-
-  #onData(chunk) {
-    this.buffer += chunk
-    let index
-    while ((index = this.buffer.indexOf('\n')) >= 0) {
-      const line = this.buffer.slice(0, index).trim()
-      this.buffer = this.buffer.slice(index + 1)
-      if (!line) continue
-      let message
-      try { message = JSON.parse(line) } catch { continue }
-      if (message.method && message.id !== undefined) {
-        this.#send({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Method not found' } })
-        continue
-      }
-      const pending = this.pending.get(message.id)
-      if (!pending) continue
-      this.pending.delete(message.id)
-      clearTimeout(pending.timer)
-      pending.onAbort?.()
-      if (message.error) pending.reject(new Error(message.error.message || 'erreur MCP'))
-      else pending.resolve(message.result)
-    }
-  }
-
-  #send(message) {
-    this.child?.stdin?.write(JSON.stringify(message) + '\n')
-  }
-
-  #notify(method, params) {
-    this.#send({ jsonrpc: '2.0', method, params })
-  }
-
-  #request(method, params, signal, timeoutMs = this.timeoutMs) {
-    return new Promise((resolve, reject) => {
-      if (!this.child) return reject(new Error('serveur MCP non démarré'))
-      if (signal?.aborted) return reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
-      const id = ++this.nextId
-      const pending = { resolve, reject, onAbort: undefined, timer: undefined }
-      const cleanup = () => {
-        this.pending.delete(id)
-        clearTimeout(pending.timer)
-        signal?.removeEventListener?.('abort', onAbort)
-      }
-      const onAbort = () => {
-        cleanup()
-        reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
-      }
-      pending.onAbort = cleanup
-      pending.timer = setTimeout(() => {
-        cleanup()
-        reject(new Error('délai dépassé (' + method + ')'))
-      }, timeoutMs)
-      signal?.addEventListener?.('abort', onAbort, { once: true })
-      this.pending.set(id, pending)
-      try {
-        this.#send({ jsonrpc: '2.0', id, method, params })
-      } catch (error) {
-        cleanup()
-        reject(error)
-      }
-    })
+  async close() {
+    await this.client?.close().catch(() => {})
   }
 }
 
+const resourceMethods = {
+  list_mcp_resources: 'listResources',
+  list_mcp_resource_templates: 'listResourceTemplates',
+  read_mcp_resource: 'readResource'
+}
+
+function definition(name, description, parameters) {
+  return { type: 'function', function: { name, description, parameters } }
+}
+
+async function connectMcp(options, createClient = def => new McpClient(def, options)) {
+  const defs = await loadMcpServers(options)
+  const entries = new Map()
+  const resources = new Map()
+  const clients = new Set()
+  const failed = []
+  const results = await Promise.allSettled(defs.map(async def => {
+    const client = createClient(def)
+    clients.add(client)
+    try {
+      const tools = await client.start()
+      return { def, client, tools }
+    } catch (error) {
+      clients.delete(client)
+      await client.close()
+      throw error
+    }
+  }))
+  for (const [i, result] of results.entries()) {
+    if (result.status === 'rejected') {
+      failed.push(defs[i].name)
+      continue
+    }
+    const { def, client, tools } = result.value
+    if (client.resources && def.exposure !== 'hidden') resources.set(def.name, client)
+    for (const tool of tools) {
+      const exposure = toolExposure(def, tool.name, options.profile)
+      if (exposure === 'hidden') continue
+      let name = mcpFunctionName(def.name, tool.name)
+      if (entries.has(name)) {
+        const hash = createHash('sha256').update(JSON.stringify([def.name, tool.name])).digest('hex').slice(0, 8)
+        name = name.slice(0, 55) + '_' + hash
+      }
+      entries.set(name, {
+        def: definition(name, (tool.description || tool.name) + ' (MCP ' + def.name + ')', tool.inputSchema),
+        exposure, server: def.name, description: def.description,
+        run: (args, signal) => client.callTool(tool.name, args, signal)
+      })
+    }
+  }
+  if (resources.size) {
+    for (const [name, method] of Object.entries(resourceMethods)) {
+      const read = method === 'readResource'
+      const parameters = {
+        type: 'object', required: read ? ['server', 'uri'] : ['server'], additionalProperties: false,
+        properties: { server: { type: 'string', enum: [...resources.keys()] }, [read ? 'uri' : 'cursor']: { type: 'string' } }
+      }
+      entries.set(name, {
+        exposure: 'direct', def: definition(name, name.replaceAll('_', ' ') + ' on a connected server.', parameters),
+        run: ({ server, ...params }, signal) => {
+          const client = resources.get(server)
+          if (!client) throw new Error('Serveur MCP inconnu.')
+          return client.resource(method, params, signal)
+        }
+      })
+    }
+  }
+  return { entries, failed, close: () => Promise.allSettled([...clients].map(client => client.close())) }
+}
+
+function mcpTurn({ entries }, text) {
+  const defs = []
+  const deferred = new Map()
+  const servers = new Set()
+  for (const [name, tool] of entries) {
+    if (tool.exposure === 'direct' || text.includes(name)) defs.push(tool.def)
+    else {
+      deferred.set(name, tool)
+      servers.add(tool.server + (tool.description ? ' (' + tool.description + ')' : ''))
+    }
+  }
+  if (deferred.size) {
+    defs.push(definition('tool_search',
+      'Find MCP tools by name or keyword and enable matching tools for the next call. Servers: ' + [...servers].join(', '),
+      { type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false }))
+  }
+  function search(query) {
+    const terms = typeof query === 'string' ? query.toLowerCase().trim().split(/\s+/).filter(Boolean) : []
+    if (!terms.length) return 'Indiquez un nom ou un mot-clé.'
+    const matches = []
+    for (const [name, tool] of deferred) {
+      const description = [name, tool.def.function.description, tool.description].join(' ').toLowerCase()
+      if (!terms.every(word => description.includes(word))) continue
+      if (!defs.includes(tool.def)) defs.push(tool.def)
+      matches.push(name)
+      if (matches.length >= 8) break
+    }
+    return matches.join('\n') || 'Aucun outil MCP correspondant.'
+  }
+  return { defs, search }
+}
+
 module.exports = {
-  PROTOCOL_VERSION, MAX_RESULT_CHARS,
-  expandEnvVars, parseMcpConfig, loadMcpServers, mcpFunctionName, formatMcpResult, McpStdioClient
+  expandEnvVars, parseMcpConfig, loadMcpServers, mcpFunctionName, formatMcpResult, McpClient, connectMcp, mcpTurn
 }

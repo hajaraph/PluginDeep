@@ -289,10 +289,16 @@ test('images Responses API : input_image en data URL', async () => {
   })
   await client.chat({
     model: { id: 'm1', reasoning: true, input: ['text', 'image'], api: 'openai-responses' },
-    messages: [{ role: 'user', content: 'Lis', images: [{ data: 'AAAA', mimeType: 'image/jpeg' }] }]
+    messages: [
+      { role: 'system', content: 'Contexte AGENTS.md' },
+      { role: 'system', content: '<available_skills/>' },
+      { role: 'user', content: 'Lis', images: [{ data: 'AAAA', mimeType: 'image/jpeg' }] }
+    ]
   })
   const body = bodies[0]
   const user = body.input.find(item => item.role === 'user')
+  assert.equal(body.instructions, 'Contexte AGENTS.md\n\n<available_skills/>')
+  assert.equal(body.input.length, 1)
   assert.deepEqual(user.content, [
     { type: 'input_image', detail: 'auto', image_url: 'data:image/jpeg;base64,AAAA' },
     { type: 'input_text', text: 'Lis' }

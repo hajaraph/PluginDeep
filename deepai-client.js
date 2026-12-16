@@ -167,6 +167,7 @@ function normalizeModel(raw) {
     contextWindow: typeof raw.contextWindow === 'number' ? raw.contextWindow : undefined,
     maxTokens: typeof raw.maxTokens === 'number' ? raw.maxTokens : undefined,
     premier: raw.premier === true,
+    ...(raw.harness === 'deepseek' ? { harness: 'deepseek' } : {}),
     api: typeof raw.api === 'string' ? raw.api : undefined,
     theosPerRequest: typeof raw.theosPerRequest === 'string' ? raw.theosPerRequest : undefined,
     theosPerSecond: raw.theosPerSecond && typeof raw.theosPerSecond === 'object' && !Array.isArray(raw.theosPerSecond) ?
@@ -453,6 +454,9 @@ class DeepAIClient {
 
   #responsesBody(options) {
     const supportsImages = imagesSupported(options.model)
+    const instructions = (options.messages || [])
+      .filter(message => message.role === 'system')
+      .map(message => message.content).filter(Boolean).join('\n\n') || options.system || DEFAULT_SYSTEM_PROMPT
     const input = (options.messages || []).flatMap(message => {
       if (message.role === 'system') return []
       if (message.role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length) {
@@ -475,7 +479,7 @@ class DeepAIClient {
       const content = responsesContent(message, supportsImages)
       return [{ role: message.role || 'user', content }]
     })
-    const body = { model: options.modelId, input, stream: true }
+    const body = { model: options.modelId, instructions, input, stream: true }
     const effort = options.effort && options.effort !== 'off' && options.effort !== 'none' ?
       upstreamEffort(options.model, options.effort) : undefined
     if (effort) body.reasoning = { effort }

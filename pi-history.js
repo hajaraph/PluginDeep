@@ -119,6 +119,7 @@ function parsePiSession(text) {
       if (content.startsWith(SUMMARY_PREFIX)) { messages.length = 0; messageIds.length = 0 }
       // Les images restent hors du texte : jamais dans le titre, la compaction ou l'affichage.
       const parsed = { role: 'user', content }
+      if (typeof entry.displayText === 'string') parsed.displayText = entry.displayText
       if (images.length) parsed.images = images
       messages.push(parsed)
       messageIds.push(entry.id)
@@ -163,8 +164,9 @@ function userContent(text, images = []) {
   return content
 }
 
-function piUserEntry(parentId, text, images = []) {
+function piUserEntry(parentId, text, images = [], displayText) {
   return piEntry('message', parentId, {
+    ...(displayText && displayText !== text ? { displayText } : {}),
     message: { role: 'user', content: userContent(text, images), timestamp: Date.now() }
   })
 }
