@@ -1,6 +1,10 @@
 const vscode = acquireVsCodeApi()
 const $ = selector => document.querySelector(selector)
-const input = $('#prompt')
+const draft = PluginDeepDraft.createDraft($('#draft'), {
+  changed() { update(); complete() },
+  enter: handleEnter
+})
+const input = draft.input
 const preview = $('#image img')
 let reader
 const main = $('main')
@@ -45,7 +49,7 @@ function notice(text, label, action) {
   $('#action').textContent = t(label) || ''
   $('#action').onclick = () => {
     if (action === 'resume') {
-      if (!input.textContent) input.textContent = lastPrompt
+      if (!draft.text) draft.insert(lastPrompt)
       input.focus()
       return update()
     }
@@ -198,7 +202,8 @@ function updateActivity() {
   tools.lastElementChild.setAttribute('aria-current', String(Boolean(tracking && !thinking && !executing && !streaming)))
   const status = compact ? t('Résumé du contexte') + ' · ' + compact.current + ' / ' + compact.total :
     state.pending ? t(state.approval ? 'Approbation requise' : 'Votre réponse est attendue') :
-    thinking ? t('Réflexion en cours') : executing ? t('Exécution en cours') : streaming ? t('Réponse en cours') :
+    thinking ? t('Réflexion en cours') : current?.status === 'preparing' ? t('Préparation') :
+      executing ? t('Exécution en cours') : streaming ? t('Réponse en cours') :
       phase[state.phase] || t('En attente de ') + (state.activeModel || 'DeepAI')
   const line = $('#phase')
   line.classList.toggle('responding', Boolean(tracking && streaming && !thinking && !executing))
@@ -222,7 +227,7 @@ function update() {
   $('#image').disabled = Boolean(state.sending)
   $('#image').title = [t('Retirer l’image'), state.imageHint].filter(Boolean).join('\n')
   const locked = !online || !state.ready || state.sending
-  const empty = Boolean(reader) || (!input.textContent.trim() && !attachment?.text && $('#image').hidden)
+  const empty = Boolean(reader) || (!draft.text.trim() && !attachment?.text && $('#image').hidden)
   const paused = Boolean(state.taskPaused)
   const followUp = state.running && state.runId && !locked && !empty
   canSend = {
@@ -281,11 +286,11 @@ function update() {
   else if (online && !state.project) notice('Choisissez un dossier pour commencer.', 'Choisir', 'project')
   else if (state.submitting && !state.running) notice(state.submitting)
   else if (state.failure) {
-    const resume = state.failed && !state.unavailable && lastPrompt && !input.textContent
+    const resume = state.failed && !state.unavailable && lastPrompt && !draft.text
     notice(state.failure, resume ? 'Reprendre le message' : 'Vérifier dans DeepAI', resume ? 'resume' : 'official')
   }
   else if (state.taskPaused) notice('Tâche en pause. Envoyez une instruction ou cliquez sur ▶ pour reprendre.')
-  else if (state.phase === 'interrupted' && lastPrompt && !input.textContent) notice('Tâche interrompue.', 'Reprendre le message', 'resume')
+  else if (state.phase === 'interrupted' && lastPrompt && !draft.text) notice('Tâche interrompue.', 'Reprendre le message', 'resume')
   else if (online && state.needsAccount) notice('Aucun modèle connecté.', 'Se connecter à DeepAI', 'official')
   else notice()
 }
@@ -443,11 +448,7 @@ function mentionToken({ path, absolute, id, name, displayName, trigger = '/', va
 }
 
 function draftText() {
-  const copy = input.cloneNode(true)
-  for (const token of copy.querySelectorAll('.mention')) {
-    token.replaceWith(token.dataset.value)
-  }
-  return copy.textContent.trim()
+  return draft.text.trimEnd()
 }
 
 const languageNames = new Map([
@@ -733,7 +734,7 @@ function messageRow({ id, role, text, markdownHtml, streaming, runId, model, ima
 }
 
 const stepStatus = {
-  idle: 'En attente', pending: 'En attente', waiting: 'En attente', running: 'En cours',
+  idle: 'En attente', pending: 'En attente', waiting: 'En attente', preparing: 'Préparation', running: 'En cours',
   completed: 'Terminé', cancelled: 'Annulé', interrupted: 'Interrompu', failed: 'Échec'
 }
 
@@ -830,41 +831,38 @@ function revealStep(row) {
 function renderStep(row, animate, previousStep) {
   const { status, label, detail, command, toolInput, cwd, exitCode, readPath: path, readOutput, output } = row.step
   const thinking = row.step.type === 'reasoning'
-  const isTool = row.classList.contains('tool-step')
   const caption = document.createElement('span')
   caption.className = 'activity-label'
-  if (thinking) {
+  const shimmer = document.createElement('span')
+  caption.append(shimmer)
+  if (status === 'preparing') {
+    const action = { write: 'Écriture', edit: 'Modification', read: 'Lecture', web_search: 'Recherche web' }
+    shimmer.textContent = t(action[row.step.toolIcon] || label)
+  } else if (thinking) {
     const { effort, tokens, elapsed } = row.step
-    caption.textContent = [
+    shimmer.textContent = [
       'Think', effortLabel(effort), tokens ? tokens + ' ' + t('jetons') : '', elapsed >= 1000 && duration(elapsed)
     ].filter(Boolean).join(' · ')
   } else if (row.step.type === 'web_search') {
-    caption.textContent = [t(label), detail].filter(Boolean).join(' · ')
+    shimmer.textContent = [t(label), detail].filter(Boolean).join(' · ')
   } else if (path) {
     const file = document.createElement('button')
     file.className = 'file-link'
     file.title = path
     file.onclick = () => post('openPath', path)
     file.textContent = path.split(/[\\/]/).slice(-2).join('/')
-    if (isTool) caption.append(file)
-    else caption.append(t(status === 'running' ? 'Lecture en cours' : 'Lecture'), ' ', file)
+    shimmer.append(t(status === 'running' ? 'Lecture en cours' : 'Lecture'), ' ', file)
   } else if (row.step.type === 'file_change' && status === 'completed' && detail) {
     const file = document.createElement('button')
     file.className = 'file-link'
     file.textContent = detail
     file.onclick = () => vscode.postMessage({ type: 'openStep', text: row.step.runId, id: row.step.id })
-    if (isTool) caption.append(file)
-    else caption.append(t(label) + ' · ', file)
+    shimmer.append(file)
+  } else if (row.step.type === 'file_change' && status === 'running') {
+    shimmer.textContent = [t(row.step.toolIcon === 'write' ? 'Écriture' : 'Modification'), detail].filter(Boolean).join(' · ')
   } else {
     const info = command || (label === 'Demande d’approbation' ? t(detail) : detail)
-    caption.textContent = isTool
-      ? (info || t(label))
-      : [t(label), info].filter(Boolean).join(' · ')
-  }
-  if (row.classList.contains('tool-step')) {
-    const shimmer = document.createElement('span')
-    shimmer.append(...caption.childNodes)
-    caption.append(shimmer)
+    shimmer.textContent = info || t(label)
   }
   let icon = row.step.toolIcon || row.step.type
   if (icon === 'dynamic_tool') {
@@ -991,9 +989,7 @@ function activityRow(step, animate) {
   const live = animate && state.running && runId === state.runId && row === run.list.lastElementChild
   const slide = live && !previous && row.previousElementSibling && toggle.getAttribute('aria-expanded') === 'false'
   row.step = step
-  const tool = ['command_execution', 'dynamic_tool', 'file_search', 'web_search', 'file_change'].includes(step.type)
-  row.classList.toggle('tool-step', tool || step.type === 'reasoning')
-  if (tool && step.status === 'running') run.activeTools.add(id)
+  if (step.type !== 'reasoning' && ['preparing', 'running'].includes(step.status)) run.activeTools.add(id)
   else run.activeTools.delete(id)
   renderStep(row, live && !slide && !row.classList.contains('arriving'), previous)
   if (slide && motionEnabled()) {
@@ -1007,7 +1003,7 @@ function activityRow(step, animate) {
     const fresh = document.createElement('button')
     fresh.textContent = t('Nouveau fil sans historique')
     fresh.title = t('Utiliser les réglages par défaut de DeepAI. Le fil actuel reste disponible.')
-    fresh.onclick = () => post('new')
+    fresh.onclick = () => post('newThread')
     note.append(t('Historique consulté'), ' · ', fresh)
     run.box.after(note)
     run.historyNote = note
@@ -1358,22 +1354,8 @@ function renderMenu(title, items, empty = t('Aucun résultat')) {
 
 function insert(text, range, suggest = false, mention) {
   input.focus()
-  const selection = getSelection()
-  if (!range) {
-    if (!input.contains(selection.anchorNode)) selection.collapse(input, input.childNodes.length)
-    range = selection.getRangeAt(0)
-    const before = range.startContainer.textContent.slice(0, range.startOffset)
-    if (text && /\S$/.test(before)) text = ' ' + text
-  }
-  if (!input.contains(range.commonAncestorContainer)) return
-  range.deleteContents()
-  const fragment = document.createDocumentFragment()
-  const tail = document.createTextNode(text)
-  if (mention) fragment.append(mentionToken(mention))
-  fragment.append(tail)
-  range.insertNode(fragment)
-  selection.collapse(tail, text.length)
-  input.normalize()
+  if (!range && text && /\S$/.test(draft.before)) text = ' ' + text
+  draft.insert(text, range || draft.selection, mention && mentionToken(mention))
   if (suggest) complete()
   update()
 }
@@ -1514,7 +1496,7 @@ function commandsMenu({ skills, commands, tools }, hint, editor = []) {
       const action = (label, note, button) => items.push({ label, note, run: range => { insert('', range); $(button).click() } })
       items.push({ label: '/skills', note: t('Voir les Skills'), run: range => insert('/skills', range, true) })
       items.push({ label: '/mcp', note: t('Outils MCP'), run: range => insert('/mcp', range, true) })
-      items.push({ label: '/new', note: t('Nouveau fil sans historique'), run: range => { insert('', range); post('new') } })
+      items.push({ label: '/new', note: t('Nouveau fil sans historique'), run: range => { insert('', range); post('newThread') } })
       items.push({ label: '/compact', note: t('Compacter le contexte'), run: range => { insert('', range); post('compact') } })
       if (!$('#model').disabled) action('/model', t('Modèle'), '#model')
       if (!$('#mode').disabled) action('/permissions', t('Autorisations'), '#mode')
@@ -1536,15 +1518,12 @@ function commandsMenu({ skills, commands, tools }, hint, editor = []) {
 
 function complete() {
   closeMenu()
-  const selection = getSelection()
-  const node = selection.anchorNode
-  if (connection !== 'online' || !selection.isCollapsed || node?.nodeType !== Node.TEXT_NODE || !input.contains(node)) return
-  const end = selection.anchorOffset
-  const match = node.data.slice(0, end).match(/(?:^|\s)([@/$])([^\s"]*)$/)
+  if (connection !== 'online' || !draft.selection.empty) return
+  const end = draft.selection.head
+  const match = draft.before.match(/(?:^|\s)([@/$])([^\s"]*)$/)
   if (!match) return
   const [, trigger, word] = match
-  const range = selection.getRangeAt(0).cloneRange()
-  range.setStart(node, end - word.length - 1)
+  const range = { from: end - word.length - 1, to: end }
   menu = { trigger, query: word.toLowerCase(), range }
   renderMenu('', [], t('Recherche…'))
   searchTimer = setTimeout(() => vscode.postMessage({ type: trigger === '@' ? 'files' : 'commands', text: menu.query, request }), 60)
@@ -1664,16 +1643,18 @@ $('#choose-image').onchange = event => {
 input.addEventListener('paste', event => {
   if (!event.clipboardData?.files.length) return
   event.preventDefault()
+  event.stopImmediatePropagation()
   attachImage(event.clipboardData.files)
-})
+}, true)
 input.addEventListener('dragover', event => {
   if (event.dataTransfer?.types.includes('Files')) event.preventDefault()
 })
 input.addEventListener('drop', event => {
   if (!event.dataTransfer?.files.length) return
   event.preventDefault()
+  event.stopImmediatePropagation()
   attachImage(event.dataTransfer.files)
-})
+}, true)
 
 window.addEventListener('message', ({ data }) => {
   if ('theos' in data) {
@@ -1718,20 +1699,20 @@ window.addEventListener('message', ({ data }) => {
     closeMenu()
     issue = ''
     const { text, mentions, image } = data.queueDraft
-    if (input.textContent && text) input.append('\n\n')
+    const end = draft.text.length
+    if (end && text) draft.insert('\n\n', { from: end, to: end })
     const refs = new Map(mentions.map(({ id, ...ref }) => [id, ref]))
     let start = 0
     for (const match of text.matchAll(/\[ref\]\(t3-context:\/\/v1\/(?:mention|skill)\/([\w-]+)\)/g)) {
       const ref = refs.get(match[1])
       if (!ref) continue
-      input.append(text.slice(start, match.index), mentionToken(ref))
+      draft.insert(text.slice(start, match.index))
+      draft.insert('', draft.selection, mentionToken(ref))
       start = match.index + match[0].length
     }
-    input.append(text.slice(start))
+    draft.insert(text.slice(start))
     if (image) preview.src = image
     input.focus()
-    getSelection().collapse(input, input.childNodes.length)
-    input.scrollTop = input.scrollHeight
     return update()
   }
   if (data.reset || data.connection || data.sent) closeHistory()
@@ -1784,14 +1765,14 @@ window.addEventListener('message', ({ data }) => {
   if (data.directAccount !== undefined) directUser = data.directAccount
   if (data.attachment) {
     attachment = data.attachment
-    if (explanation && !input.textContent) input.textContent = t('Explique cette sélection et son rôle dans le projet.')
+    if (explanation && !draft.text) draft.insert(t('Explique cette sélection et son rôle dans le projet.'))
     explanation = false
     input.focus()
   }
   if (data.resumed) issue = ''
   if (data.sent) {
     issue = ''
-    input.replaceChildren()
+    draft.clear()
     attachment = undefined
     input.focus()
   }
@@ -1836,7 +1817,7 @@ $('#file').onclick = () => { attachment = undefined; update(); input.focus() }
 $('#image').onclick = () => { clearImage(); issue = ''; update(); input.focus() }
 $('#explain').onclick = () => { explanation = true; post('attach') }
 $('#explore').onclick = () => {
-  if (!input.textContent) input.textContent = t('Présente la structure de ce projet et les principaux points d’entrée.')
+  if (!draft.text) draft.insert(t('Présente la structure de ce projet et les principaux points d’entrée.'))
   input.focus()
   update()
 }
@@ -1849,19 +1830,14 @@ $('#send').onclick = () => {
 input.onbeforeinput = event => {
   if (state.sending) event.preventDefault()
 }
-input.oninput = event => {
-  if (event.inputType?.startsWith('delete') && input.textContent === '\n') input.replaceChildren()
-  update()
-  complete()
-}
-input.onkeydown = event => {
-  if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.defaultPrevented) return
+function handleEnter(event) {
+  if (event.shiftKey || event.isComposing || event.defaultPrevented) return false
   const shortcut = String(state.sendShortcut || 'enter').toLowerCase()
   const modOk = shortcut.includes('ctrl') ? (event.ctrlKey || event.metaKey)
     : shortcut.includes('cmd') || shortcut.includes('meta') ? event.metaKey : true
-  if (!modOk) return
-  event.preventDefault()
+  if (!modOk) return false
   send(state.running ? (!queueing || event.ctrlKey || event.metaKey ? 'steer' : 'queue') : 'send')
+  return true
 }
 update()
 post('ready')

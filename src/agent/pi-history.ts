@@ -55,6 +55,7 @@ export interface PiSession {
   thinkingLevel?: string
   lastId?: string
   messages: ApiMessage[]
+  attachments: ImageAttachment[]
   messageIds: string[]
   lastUsageInput?: number
   lastUsage?: ContextReading
@@ -159,6 +160,8 @@ function parsePiSession(text: string): PiSession | undefined {
   let lastId: string | undefined
   let lastUsage: ContextReading | undefined
   const messages: ApiMessage[] = []
+  // Les numéros de pièces jointes restent stables après compaction et réouverture.
+  const attachments: ImageAttachment[] = []
   const messageIds: string[] = []
   for (const line of String(text).split(/\r?\n/)) {
     if (!line.trim()) continue
@@ -201,7 +204,10 @@ function parsePiSession(text: string): PiSession | undefined {
       // Les images restent hors du texte : jamais dans le titre, la compaction ou l'affichage.
       const parsed: ApiMessage = { role: 'user', content }
       if (typeof entry.displayText === 'string') parsed.displayText = entry.displayText
-      if (images.length) parsed.images = images
+      if (images.length) {
+        parsed.images = images
+        attachments.push(...images)
+      }
       messages.push(parsed)
       messageIds.push(entryId)
     } else if (message.role === 'assistant') {
@@ -243,7 +249,7 @@ function parsePiSession(text: string): PiSession | undefined {
     }
   }
   if (!header || typeof header.id !== 'string') return undefined
-  return { id: header.id, cwd: header.cwd, modelId, thinkingLevel, lastId, messages, messageIds, lastUsage, lastUsageInput: lastUsage?.input }
+  return { id: header.id, cwd: header.cwd, modelId, thinkingLevel, lastId, messages, attachments, messageIds, lastUsage, lastUsageInput: lastUsage?.input }
 }
 
 function userContent(text: string, images: ImageAttachment[] = []): Array<{ type: 'text'; text: string } | ({ type: 'image' } & ImageAttachment)> {

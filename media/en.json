@@ -133,6 +133,8 @@
   "Sandbox uniquement · Outils de la machine désactivés": "Sandbox only · Host tools disabled",
   "Limiter tous les outils à la copie en mémoire.": "Restrict all tools to the in-memory copy.",
   "Agrandir l’image": "Enlarge image",
+  "Image jointe": "Attached image",
+  "Image jointe introuvable dans ce fil.": "No such attachment in this thread.",
   "Limite de validation automatique atteinte. Signalez les problèmes restants.": "Automatic validation limit reached. Report the remaining issues.",
   "Copie en mémoire réinitialisée.": "In-memory copy reset.",
   "Aucune sandbox disponible ou tâche en cours.": "No sandbox available or a task is running.",

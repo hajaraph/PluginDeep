@@ -24,7 +24,7 @@ async function until(read) {
 }
 
 // Piloter le vrai gestionnaire de messages avec une webview et un fournisseur locaux.
-async function panel(t, mode = 'full-access') {
+async function panel(t, mode = 'full-access', model = { id: 'test' }) {
   const root = await mkdtemp(join(tmpdir(), 'plugin-threads-'))
   const dir = join(root, '.history')
   const messages = []
@@ -61,7 +61,7 @@ async function panel(t, mode = 'full-access') {
     './config/plugin-settings.ts': { loadPermissions: async () => ({ mode, sandboxOnly: true }) },
     './deepai/deepai-auth.ts': { parseAccount: () => ({}) },
     './deepai/deepai-client.ts': { DeepAIClient: Client, detectMachineFingerprint: async () => '' },
-    './deepai/model-catalog.ts': { ModelCatalog: class { async get() { return { models: [{ id: 'test' }] } } } }
+    './deepai/model-catalog.ts': { ModelCatalog: class { async get() { return { models: [model] } } } }
   }
   const mod = { exports: {} }
   load(mod, key => key === 'vscode' ? vscode : mocks[key] ? { ...fromExtension(key), ...mocks[key] } : fromExtension(key))
@@ -84,6 +84,66 @@ async function panel(t, mode = 'full-access') {
   assert.equal(messages.at(-1).state?.ready, true)
   return { dir, messages, send, history, next: () => until(() => calls.shift()) }
 }
+
+test('une capture est jointe, consultable dans son fil et indépendante des fichiers du projet', async t => {
+  const { send, next, messages, history, dir } = await panel(t, 'approval-required', { id: 'qwen4', input: ['text', 'image'] })
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='
+  const image = 'data:image/png;base64,' + png
+  const task = send('send', 'Ma capture', { image })
+  const request = await next()
+  assert.ok(request.tools.some(tool => tool.function.name === 'view_attachment'))
+  assert.match(request.messages.at(-1).content, /User attachment #1/)
+  assert.equal(request.messages.at(-1).images[0].data, png)
+  const user = messages.flatMap(m => m.messages || []).find(row => row.role === 'user')
+  assert.equal(user.text, 'Ma capture')
+  await send('previewImage', user.images[0].id)
+  assert.equal(messages.at(-1).preview.dataUrl, image)
+  request.reply('', [{ name: 'view_attachment', arguments: '{}' }])
+  const follow = await next()
+  assert.deepEqual(follow.messages.flatMap(row => row.images || []).map(i => i.data), [png])
+  assert.equal(follow.messages.at(-1).images[0].data, png)
+  assert.match(follow.messages.at(-1).content, /User attachment #1/)
+  follow.reply('Vu')
+  await task
+  const [thread] = await history()
+  const log = await readFile(join(dir, thread.id), 'utf8')
+  assert.equal(log.split(png).length, 2)
+  await send('newThread')
+  const other = send('send', 'Autre fil')
+  const empty = await next()
+  assert.ok(!empty.tools.some(tool => tool.function.name === 'view_attachment'))
+  assert.ok(!empty.messages.some(row => row.images?.length))
+  empty.reply('OK')
+  await other
+  await send('selectThread', thread.id)
+  const again = send('send', 'Relis la capture')
+  const restored = await next()
+  assert.equal(restored.messages.find(row => row.images?.length).images[0].data, png)
+  restored.reply('', [{ name: 'view_attachment', arguments: '{"number":2}' }])
+  const invalid = await next()
+  assert.match(invalid.messages.at(-1).content, /introuvable/)
+  invalid.reply('Fin')
+  await again
+})
+
+test('une écriture en streaming garde une seule étape de la préparation à la fin', async t => {
+  const { send, messages, next } = await panel(t)
+  const task = send('send', 'Écris un document')
+  const first = await next()
+  first.onToolCall({ index: 4, name: 'write_file', args: '{"path":"demo.md"' })
+  first.onToolCall({ index: 4, name: 'write_file', args: ',"content":"## test"}' })
+  const current = messages.at(-1).activities[0]
+  assert.equal(current.status, 'preparing')
+  assert.equal(current.toolIcon, 'write')
+  assert.equal(current.toolInput, '')
+  first.reply('', [{ name: 'write_file', arguments: JSON.stringify({ path: 'demo.md', content: '## test' }) }])
+  const follow = await next()
+  follow.reply('**Fini**')
+  await task
+  const steps = messages.flatMap(m => m.activities || []).filter(step => step.toolIcon === 'write')
+  assert.deepEqual(steps.map(step => step.status), ['preparing', 'running', 'completed'])
+  assert.ok(steps.every(step => step.id === current.id))
+})
 
 test('deux fils avancent indépendamment et la file reste attachée au premier fil', async t => {
   const { send, messages, next, history, dir } = await panel(t)

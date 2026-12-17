@@ -43,13 +43,18 @@
     }
   },
   "dependencies": {
+    "@codemirror/commands": "6.11.2",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.3",
     "@jitl/quickjs-singlefile-browser-release-sync": "0.32.0",
+    "@lezer/markdown": "1.8.3",
     "@modelcontextprotocol/sdk": "1.32.2",
     "diff": "9.0.0",
     "highlight.js": "11.12.0",
     "just-bash": "3.6.4",
     "markdown-it": "15.0.3",
     "quickjs-emscripten-core": "0.32.0",
+    "remend": "1.5.2",
     "yaml": "2.9.1"
   },
   "contributes": {
@@ -72,9 +77,21 @@
       ]
     },
     "commands": [
-      { "command": "pluginDeep.sandboxDiff", "category": "PluginDeep", "title": "%sandboxDiff%" },
-      { "command": "pluginDeep.resetSandbox", "category": "PluginDeep", "title": "%resetSandbox%" },
-      { "command": "pluginDeep.testModels", "category": "PluginDeep", "title": "%testModels%" },
+      {
+        "command": "pluginDeep.sandboxDiff",
+        "category": "PluginDeep",
+        "title": "%sandboxDiff%"
+      },
+      {
+        "command": "pluginDeep.resetSandbox",
+        "category": "PluginDeep",
+        "title": "%resetSandbox%"
+      },
+      {
+        "command": "pluginDeep.testModels",
+        "category": "PluginDeep",
+        "title": "%testModels%"
+      },
       {
         "category": "PluginDeep",
         "title": "%attach%",

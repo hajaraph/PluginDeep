@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-NONCE'; style-src CSP_SOURCE; img-src data:; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-NONCE'; style-src CSP_SOURCE 'nonce-NONCE'; img-src data:; base-uri 'none'; form-action 'none'">
   <link rel="stylesheet" href="STYLE_URI">
   <title>PluginDeep</title>
 </head>
@@ -132,7 +132,7 @@
       <input id="choose-image" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
       <button id="image" hidden title="Retirer l’image" aria-label="Retirer l’image"><img alt="">×</button>
       <button id="file" hidden title="Retirer la sélection"><span></span><svg viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
-      <div id="prompt" role="textbox" contenteditable="plaintext-only" aria-multiline="true" aria-label="Message" aria-controls="choices" aria-autocomplete="list" aria-placeholder="@ fichiers, / skills et commandes…" spellcheck="true"></div>
+      <div id="draft"></div>
       <div class="tools">
         <div class="tool-start">
           <button id="more" aria-label="Outils et pièces jointes" title="Outils et pièces jointes" aria-controls="choices" aria-haspopup="listbox" aria-expanded="false">
@@ -174,6 +174,7 @@
     </section>
   </footer>
   <dialog id="viewer"><button aria-label="Fermer">×</button><img alt=""></dialog>
+  <script nonce="NONCE" src="DRAFT_URI"></script>
   <script nonce="NONCE" src="SCRIPT_URI"></script>
 </body>
 </html>

@@ -54,6 +54,31 @@ test('Pi → DSH → Pi conserve le fil, les auteurs, les images et les résulta
   assert.deepEqual(messages, before)
 })
 
+test('les images du projet restent distinctes des pièces jointes après compaction et réouverture', () => {
+  const logo = { ...image, data: 'workspace' }
+  const second = { ...image, data: 'next' }
+  const kept = piUserEntry(null, 'Autre capture', [second])
+  const session = parse([
+    piUserEntry(null, 'Ma première capture', [image]),
+    piAssistantEntry(null, { modelId: pi.id, toolCalls: [call('logo')] }),
+    piToolResultEntry(null, 'logo', 'read_file', 'logo.png', false, 2, [logo]),
+    kept,
+    piEntry('compaction', null, { summary: 'Résumé', firstKeptEntryId: kept.id })
+  ])
+  assert.deepEqual(session.attachments.map(i => i.data), [image.data, second.data])
+  const history = [...session.messages,
+    { role: 'assistant', tool_calls: [{ id: 'a', function: { name: 'view_attachment', arguments: '{"number":1}' } }] },
+    { role: 'tool', tool_call_id: 'a', content: 'Image #1', images: [session.attachments[0]] }
+  ]
+  for (const model of [pi, dsh]) {
+    const out = messagesForModel(history, model, session.attachments)
+    assert.match(out[1].content, /User attachment #2/)
+    assert.match(out.at(-1).content, /User attachment #1/)
+    assert.deepEqual(out.flatMap(row => row.images || []).map(i => i.data), ['next', image.data])
+  }
+  assert.ok(!messagesForModel(history, text, session.attachments).some(row => row.images))
+})
+
 test('une interruption ou un ancien identifiant ne sépare pas les outils de leur réponse', () => {
   const { messages } = parse([
     piUserEntry(null, 'Lire'),

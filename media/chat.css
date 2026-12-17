@@ -228,11 +228,12 @@ details.progress[open] > summary::before { transform:rotate(90deg) }
 .activity-list li::before { position:absolute; left:10px; top:calc(.75em + 5px); width:9px; height:9px; font:bold 11px/9px sans-serif; text-align:center; border-radius:50%; background:var(--glass-base); z-index:1 }
 .activity-list li:not(:last-child)::after { content:''; position:absolute; top:calc(.68em + 15px); left:8px; height:calc(100% - 18px); border-left:1px solid var(--border) }
 .progress li[data-status=failed] > svg { color:var(--vscode-errorForeground) }
-.progress.live li[data-status=running] > svg { color:var(--accent) }
+.progress.live li:is([data-status=preparing],[data-status=running]) > svg { color:var(--accent) }
 .progress li[data-status=failed]::before { content:'×'; color:var(--vscode-errorForeground) }
 .progress li:is([data-status=cancelled],[data-status=interrupted])::before { content:'–' }
-.progress.live li[data-status=running] { color:var(--vscode-foreground) }
+.progress.live li:is([data-status=preparing],[data-status=running]) { color:var(--vscode-foreground) }
 .progress .activity-label { display:block; white-space:pre-wrap; overflow-wrap:anywhere }
+#steps .activity-label > span { display:block; width:fit-content; max-width:100%; overflow:hidden; text-overflow:inherit }
 .file-link { display:inline; padding:0; color:var(--accent); overflow-wrap:anywhere; text-align:inherit }
 .file-link:hover:not(:disabled) { background:none; text-decoration:underline }
 .progress .file-link { font-family:var(--vscode-editor-font-family); color:inherit }
@@ -314,14 +315,13 @@ details.progress[open] > summary::before { transform:rotate(90deg) }
 @media(prefers-reduced-motion:no-preference) and (forced-colors:none) {
   body:not(.vscode-reduce-motion,.pending,.vscode-high-contrast,.vscode-high-contrast-light) #activity:not([hidden]) :is(
     #working, #tool-state [aria-current=true],
-    .tool-step[data-status=running] .activity-label > span,
-    #tool-state:has(:last-child[aria-current=true]) ~ #steps .tool-step:last-child:is([data-status=completed],[data-status=pending],[data-status=waiting]) .activity-label > span
+    #steps li:is([data-status=preparing],[data-status=running]) .activity-label > span
   ) {
     --muted:color-mix(in srgb,currentColor 67%,transparent);
     background:linear-gradient(105deg,var(--muted) 39%,currentColor 50%,var(--muted) 61%) 100% 0 / 240% 100%;
     background-clip:text;
     -webkit-text-fill-color:transparent;
-    animation:working-shimmer 1.85s linear infinite
+    animation:working-shimmer 1.85s linear -.5s infinite
   }
 }
 code,pre { font-family:var(--vscode-editor-font-family); font-size:.94em; background:var(--vscode-textCodeBlock-background); border-radius:4px }
@@ -390,7 +390,8 @@ body:not(.pending) #activity-toggle[aria-expanded=false]:enabled ~ #phase { posi
 .pending #activity-toggle[aria-expanded=false] ~ :is(#steps,#phase) { display:none }
 .pending #activity-toggle { padding-bottom:9px }
 .pending #steps ol { max-height:15vh }
-.pending #prompt { min-height:3em; max-height:15vh }
+.pending #prompt { min-height:3em }
+.pending #draft .cm-scroller { max-height:15vh }
 .pending #queued-messages { max-height:9vh }
 #outbox {
   overflow:clip; background:linear-gradient(90deg,#2198ef1c,#359cf50a 68%,transparent)
@@ -411,8 +412,28 @@ body:not(.pending) #activity-toggle[aria-expanded=false]:enabled ~ #phase { posi
 #queue-menu button { display:flex; width:100%; justify-content:flex-start; padding:4px 9px; gap:7px }
 #queue-menu svg { color:var(--subtle) }
 #composer:focus-within { border-color:color-mix(in srgb,var(--vscode-focusBorder) 65%,var(--glass-edge)) }
-#prompt { white-space:pre-wrap; overflow-wrap:anywhere; overflow-y:auto; line-height:1.5; outline:none; padding:5px 6px; min-height:4.5em; max-height:30vh; margin:0 0 5px }
-#prompt:empty::before { content:attr(aria-placeholder); color:var(--vscode-input-placeholderForeground); pointer-events:none; position:absolute }
+#draft { min-width:0; margin-bottom:5px; line-height:1.5 }
+#draft .cm-editor { outline:none }
+#draft .cm-scroller { font:inherit; max-height:30vh; scrollbar-width:thin; overscroll-behavior:contain }
+#prompt { min-height:4.5em; min-width:0; padding:5px 6px; caret-color:currentColor; outline:none }
+#prompt .cm-line { padding:0 }
+#draft.empty #prompt::before { content:attr(aria-placeholder); color:var(--vscode-input-placeholderForeground); pointer-events:none; position:absolute }
+#prompt :is(.md-h1,.md-h2,.md-h3,.md-h4,.md-h5,.md-h6,.md-bold) { font-weight:650 }
+#prompt .md-h1 { font-size:1.3em }
+#prompt .md-h2 { font-size:1.18em }
+#prompt .md-h3 { font-size:1.08em }
+#prompt .md-italic { font-style:italic }
+#prompt .md-strike { text-decoration:line-through; color:var(--subtle) }
+#prompt .md-link { color:var(--accent); text-decoration:underline; text-underline-offset:2px }
+#prompt .md-code { font:.94em var(--vscode-editor-font-family,monospace); border-radius:4px; background:var(--vscode-textCodeBlock-background,var(--glass-light)); color:var(--vscode-textPreformat-foreground,inherit) }
+#prompt :is(.md-language,.md-quote) { color:var(--subtle) }
+#prompt .md-bullet::before { content:'•'; color:var(--accent) }
+#prompt :is(.md-checked,.md-box) { display:inline-grid; width:1em; height:1em; vertical-align:-.08em; border-radius:3px; border:1px solid var(--subtle) }
+#prompt .md-checked { background:var(--vscode-checkbox-selectBackground,var(--vscode-button-background)); border-color:transparent }
+#prompt .md-checked::before { content:''; place-self:center; width:30%; height:55%; transform:translateY(-1px) rotate(45deg); border:solid var(--vscode-button-foreground,#fff); border-width:0 1.5px 1.5px 0 }
+#prompt :is(.md-bar,.md-column) { display:inline-block; height:1em; border-left:2px solid var(--subtle); vertical-align:middle }
+#prompt .md-column { border-width:1px; margin-inline:3px }
+#prompt .md-rule { display:inline-block; width:100%; vertical-align:middle; border-top:1px solid var(--glass-edge) }
 .mention { display:inline-flex; vertical-align:middle; align-items:center; gap:4px; max-width:100%; line-height:1.35; padding:0 2px; border-radius:3px; color:var(--vscode-textLink-foreground,#48b6e8); font-weight:500; white-space:nowrap }
 .mention::before { content:attr(data-ext); display:grid; place-items:center; flex:none; width:12px; height:12px; border-radius:2px; background:var(--vscode-textLink-foreground,#48b6e8); color:var(--vscode-editor-background,#191919); font:bold 7px/1 Arial,sans-serif }
 .mention span { overflow:hidden; text-overflow:ellipsis }

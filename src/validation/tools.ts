@@ -19,6 +19,7 @@ const virtualNames = new Set(sandboxTools.map(t => t.function.name))
 const isolatedNames = new Set(isolatedTools.map(t => t.function.name))
 
 export function toolPolicy(name: string, mode: DirectMode = 'approval-required', sandboxOnly = false) {
+  if (name === 'view_attachment') return 'allow'
   if (sandboxOnly && !isolatedNames.has(name)) return 'deny'
   const kind = TOOL_KIND[name as keyof typeof TOOL_KIND]
   if (kind === 'read' || name === 'project_inspect' || name === 'sandbox_diff') return 'allow'

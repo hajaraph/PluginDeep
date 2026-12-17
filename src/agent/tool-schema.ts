@@ -6,6 +6,13 @@ export function tool(name: string, description: string, properties: Record<strin
   } }
 }
 
+export function viewAttachmentTool(count: number) {
+  return tool('view_attachment',
+    'Reopen a screenshot or image uploaded by the user in this thread. These attachments are separate from workspace files. Omit number for the latest upload (#' + count + ').', {
+      number: { type: 'integer', minimum: 1, maximum: count, description: 'User attachment number in upload order' }
+    })
+}
+
 export function fileTools(virtual = false) {
   return [
     tool('read_file', virtual

@@ -1,12 +1,32 @@
 import MarkdownIt = require('markdown-it')
 
-const markdown = new MarkdownIt({ html: false, linkify: true, breaks: true }).disable('image')
+const markdown = new MarkdownIt({ html: false, linkify: true, breaks: true })
 type MarkdownToken = ReturnType<typeof markdown.parse>[number]
 // Les noms de fichier comme « app.js » ne sont pas des adresses web.
 markdown.linkify.set({ fuzzyLink: false, fuzzyEmail: false }).add('ftp:', null).add('//', null)
 const safeLink = markdown.validateLink
 markdown.validateLink = (href: string) => safeLink(href) && !href.startsWith('//') &&
-  (!/^[a-z][a-z\d+.-]*:/i.test(href) || /^(?:https?:\/\/|mailto:|t3-context:\/\/v1\/)/i.test(href))
+  (!/^[a-z][a-z\d+.-]*:/i.test(href) || /^(?:https?:\/\/|mailto:|t3-context:\/\/v1\/|[a-z]:(?:\/(?!\/)|%5c))/i.test(href))
+
+// Autoriser les sauts de ligne dans les tableaux sans activer le HTML libre.
+markdown.inline.ruler.before('html_inline', 'line_break', (state, silent) => {
+  if (state.src[state.pos] !== '<') return false
+  const br = /^<br[ \t]*\/?>/i.exec(state.src.slice(state.pos, state.posMax))
+  if (!br) return false
+  if (!silent) state.push('hardbreak', 'br', 0)
+  state.pos += br[0].length
+  return true
+})
+
+// Un lien explicite évite de télécharger les images distantes à l'ouverture du fil.
+markdown.renderer.rules.image = (tokens, index, options, env, renderer) => {
+  const token = tokens[index]
+  const src = String(token.attrGet('src') ?? '')
+  const alt = renderer.renderInlineAsText(token.children ?? [], options, env)
+  const label = markdown.utils.escapeHtml(alt || src.split('/').pop() || 'Image')
+  if (!src || token.level > 0) return label
+  return '<a href="' + markdown.utils.escapeHtml(src) + '">' + label + '</a>'
+}
 
 interface Highlighter {
   registerLanguage(name: string, definition: unknown): void
@@ -70,6 +90,16 @@ function renderMarkdown(text: string, blocks: Map<string, string[]>, id: string,
   else blocks.delete(id)
   const options = streaming ? markdown.options : { ...markdown.options, highlight }
   return markdown.renderer.render(tokens, options, env)
+}
+
+// Les délimiteurs provisoires restent dans l'aperçu, jamais dans le texte original.
+export async function streamingRenderer(blocks: Map<string, string[]>) {
+  const { default: remend, INCOMPLETE_IMAGE_PLACEHOLDER } = await import('remend')
+  return (text: string, id: string) => {
+    const preview = remend(text, { linkMode: 'text-only', katex: false, singleTilde: false })
+    const suffix = '](' + INCOMPLETE_IMAGE_PLACEHOLDER + ')'
+    return renderMarkdown(preview.endsWith(suffix) ? preview.slice(0, -suffix.length) + ']()' : preview, blocks, id, true)
+  }
 }
 
 export { renderMarkdown, markdownFileLink, highlight }

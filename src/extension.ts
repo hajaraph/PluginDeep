@@ -4,12 +4,12 @@ import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { appendFile, mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
 import type { ApiMessage, ImageAttachment, UpstreamModel } from './types.ts'
-import { markdownFileLink, renderMarkdown } from './shared/markdown.ts'
+import { markdownFileLink, renderMarkdown, streamingRenderer } from './shared/markdown.ts'
 import { reviewHtml } from './shared/review.ts'
 import { TaskReview, reviewFile, reviewSummary, type FileReview } from './agent/review.ts'
 import { projectFiles, fileReference, folderReference, resolveFolderMention, resolveMention, type FileReference } from './shared/composer.ts'
 import { commandArgs, getShellContext } from './agent/native-shell.ts'
-import { FILE_TOOLS } from './agent/tool-schema.ts'
+import { FILE_TOOLS, viewAttachmentTool } from './agent/tool-schema.ts'
 import { executeTool, normalizeArgs, resolveInside } from './agent/tools.ts'
 import { inspectionDefinitions, isProjectOverview, replyText, ToolProgress } from './agent/tool-turn.ts'
 import { searchWeb, webSearchTool, type WebSource } from './agent/web-search.ts'
@@ -80,7 +80,7 @@ interface DirectSession {
   compacting?: CompactionProgress
   compactRequested?: boolean
   compactionFailed?: boolean
-  previewImages?: Map<string, ImageAttachment[]>
+  attachments?: ImageAttachment[]
   skillsCache?: Promise<SkillEntry[]>
   skillsKey?: string
   stepPaths?: Record<string, string>
@@ -133,6 +133,7 @@ interface WebviewMessage extends Record<string, unknown> {
 export function activate(context: vscode.ExtensionContext): void {
   const { window, workspace, commands, env, Uri } = vscode
   const media = Uri.joinPath(context.extensionUri, 'media')
+  const webviewAssets = Uri.joinPath(context.extensionUri, 'dist', 'webview')
   const locale = /^fr(?:-|$)/i.test(env.language) ? 'fr' : 'en-US'
   const costFormat = new Intl.NumberFormat(locale, { maximumSignificantDigits: 17 })
   const translations: Record<string, string> = locale === 'fr' ? {} : english
@@ -652,7 +653,7 @@ export function activate(context: vscode.ExtensionContext): void {
     session.effortId = selectModel(session.model, parsed.thinkingLevel).effortId
     session.history = parsed.messages
     session.rows = []
-    session.previewImages = new Map()
+    session.attachments = parsed.attachments
     for (const message of parsed.messages) {
       if (message.role !== 'user' && message.role !== 'assistant') continue
       if (!message.content && !message.images?.length) continue
@@ -660,10 +661,7 @@ export function activate(context: vscode.ExtensionContext): void {
       // envoyé au modèle mais ne s’affiche pas comme un message de l’utilisateur.
       if (message.role === 'user' && String(message.content || '').startsWith(SUMMARY_PREFIX)) continue
       const id = randomBytes(16).toString('hex')
-      const images = (message.images || []).map((_, index) => ({
-        id: id + ':' + index, name: 'Image ' + (index + 1)
-      }))
-      if (message.images?.length) (session.previewImages ||= new Map()).set(id, message.images)
+      const images = (message.images || []).map(image => imagePreview(id, parsed.attachments.indexOf(image) + 1))
       const text = typeof message.displayText === 'string' ? message.displayText :
         typeof message.content === 'string' ? message.content : ''
       session.rows.push({
@@ -854,6 +852,7 @@ export function activate(context: vscode.ExtensionContext): void {
       try { return resolveInside(root, value).rel } catch { return String(value || '') }
     }
     switch (name) {
+      case 'view_attachment': return { ...base, toolIcon: 'read', label: 'Image jointe' }
       case 'read_file': return { ...base, type: 'read', toolIcon: 'read', readPath: relPath(args.path) }
       case 'search': return { ...base, type: 'file_search', toolIcon: 'file_search', detail: args.query }
       case 'web_search': return { ...base, type: 'web_search', toolIcon: 'web_search', label: 'Recherche web', detail: args.query }
@@ -1002,9 +1001,13 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   }
 
+  function imagePreview(rowId: string, number: number) {
+    return { id: rowId + ':' + number, name: t('Image jointe') + ' #' + number }
+  }
+
   function findSessionImage(session: DirectSession | undefined, id: string): ImageAttachment | undefined {
-    const [rowId, index] = String(id).split(':')
-    return session?.previewImages?.get(rowId)?.[Number(index)]
+    if (!session?.rows.some(row => row.images?.some(image => image.id === id))) return
+    return session.attachments?.[Number(id.split(':')[1]) - 1]
   }
 
   function imageError(model: UpstreamModel | undefined, image?: ImageAttachment): string | undefined {
@@ -1020,8 +1023,8 @@ export function activate(context: vscode.ExtensionContext): void {
     const message: ApiMessage = { role: 'user', content, displayText: text }
     if (image) {
       message.images = [image]
-      row.images = [{ id: id + ':0', name: 'Image.' + image.mimeType.split('/')[1] }]
-      ;(session.previewImages ||= new Map()).set(id, message.images)
+      const number = (session.attachments ??= []).push(image)
+      row.images = [imagePreview(id, number)]
     }
     session.rows.push(row)
     session.history.push(message)
@@ -1056,7 +1059,7 @@ export function activate(context: vscode.ExtensionContext): void {
     updateSession(session, { sent: queueIndex === undefined })
     let failure: string | undefined
     let lastRow: MessageRow | undefined
-    const browserShots: ApiMessage[] = []
+    const transientImages: ApiMessage[] = []
     let stepOrdinal = 0
     let finishThink
     const stepLimit = maxStepsSetting()
@@ -1104,6 +1107,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return { defs: overview ? inspectionDefinitions(localDefs) : localDefs, entries: available.entries, mcp, system }
       }
       let request = pausedPrompt ? pausedPrompt + '\n' + text : text
+      const renderPartial = await streamingRenderer(session.blocks)
       let turn = await prepareTools(request)
       while (isOpen(session)) {
         if (abortController.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' })
@@ -1143,6 +1147,9 @@ export function activate(context: vscode.ExtensionContext): void {
           if (session.nextModel || session.steers?.length || abortController.signal.aborted) continue
         }
         const tools = finishReason ? [] : [...turn.defs, ...turn.mcp.defs]
+        if (!finishReason && session.attachments?.length && imagesSupported(model)) {
+          tools.unshift(viewAttachmentTool(session.attachments.length))
+        }
         const overhead = session.lastUsage ? 0 : Buffer.byteLength(turn.system) + Buffer.byteLength(JSON.stringify(tools))
         await maybeCompact(session, overhead)
         if (!isOpen(session)) return
@@ -1169,11 +1176,25 @@ export function activate(context: vscode.ExtensionContext): void {
           ? turn.system + '\n\n' + finishReason + ' Answer the current request now using the results already obtained. State any missing information. No further tools are available.'
           : turn.system + repeatHint
         repeatHint = ''
+        // L'API émet le nom avant les arguments, parfois longtemps avant la fin d'une écriture.
+        const preparing = new Map<number, number | undefined>()
         const result = await client.chat({
           model, effort, tools, signal: abortController.signal,
-          messages: messagesForModel([{ role: 'system', content: system }, ...session.history], model),
+          messages: messagesForModel([{ role: 'system', content: system }, ...session.history], model, session.attachments),
           onReasoning: think.preview,
-          onToolCall: () => think.finish(),
+          onToolCall: ({ index, name }) => {
+            think.finish()
+            if (!isOpen(session) || abortController.signal.aborted) return
+            if (!preparing.has(index)) preparing.set(index, undefined)
+            if (!name || preparing.get(index) !== undefined || !tools.some(tool => tool.function.name === name)) return
+            const ordinal = stepOrdinal++
+            preparing.set(index, ordinal)
+            const { type, toolIcon } = stepFor(name, {}, undefined)
+            recordActivity(session, {
+              id: turnId + ':' + ordinal, runId: turnId, ordinal, type, toolIcon,
+              label: name, status: 'preparing', toolInput: ''
+            })
+          },
           onText: delta => {
             if (!isOpen(session)) return
             think.finish()
@@ -1184,7 +1205,7 @@ export function activate(context: vscode.ExtensionContext): void {
               if (!visible) return
               last = now
               assistantRow.text = visible
-              assistantRow.markdownHtml = renderMarkdown(visible, session.blocks, assistantId, true)
+              assistantRow.markdownHtml = renderPartial(visible, assistantId)
               postTo(session, { messages: [{ ...assistantRow }] })
             }
           }
@@ -1198,6 +1219,7 @@ export function activate(context: vscode.ExtensionContext): void {
         session.lastUsage = contextReading(usage, model.id)
         const incomplete = result.finish === 'length' || result.finish === 'content_filter'
         const calls = finishReason ? [] : (result.toolCalls || []).filter(call => call.name)
+        const ordinals = [...preparing.values()]
         if (visible === undefined && !calls.length && !incomplete && !retriedToolText) {
           retriedToolText = true
           finishReason = t('Le modèle a renvoyé un appel d’outil en texte brut. Aucune commande n’a été exécutée à partir de ce texte.')
@@ -1252,7 +1274,7 @@ export function activate(context: vscode.ExtensionContext): void {
           const parsed = normalizeArgs(call.name, JSON.parse(call.arguments || '{}'))
           const args: ToolArguments = call.name === 'run_host_command' && native
             ? commandArgs(parsed, native) : parsed
-          const ordinal = stepOrdinal++
+          const ordinal = ordinals[i] ?? stepOrdinal++
           const step: ToolActivity = {
             id: turnId + ':' + ordinal, runId: turnId, ordinal,
             ...stepFor(call.name, args, root)
@@ -1288,7 +1310,18 @@ export function activate(context: vscode.ExtensionContext): void {
             status = 'interrupted'
           } else {
             const remote = turn.entries.get(call.name)
-            if (isolated || validationNames.has(call.name)) {
+            if (call.name === 'view_attachment') {
+              const number = args.number === undefined ? session.attachments?.length : args.number
+              const upload = typeof number === 'number' && Number.isSafeInteger(number) && number > 0
+                ? session.attachments?.[number - 1] : undefined
+              if (upload) {
+                extra.image = upload
+                content = t('Image jointe') + ' #' + number + ' (' + upload.mimeType + ')'
+              } else {
+                status = 'failed'
+                content = t('Image jointe introuvable dans ce fil.')
+              }
+            } else if (isolated || validationNames.has(call.name)) {
               if (!root) throw new Error('Workspace unavailable')
               const box = usesSandbox(call.name, isolated) ? session.sandbox ??= new Sandbox(root) : undefined
               if (box && ['run_command', 'write_file', 'edit_file'].includes(call.name)) virtualChanges = true
@@ -1373,10 +1406,10 @@ export function activate(context: vscode.ExtensionContext): void {
               status !== 'completed', Date.now() - toolStart, toolMessage.images))
           }
           session.history.push(toolMessage)
-          // Les captures du navigateur ne sont disponibles que pendant la tâche.
+          // Les captures sont temporaires. Une pièce jointe est déjà enregistrée avec son message.
           if (extra.image && !toolMessage.images) {
             toolMessage.images = [extra.image]
-            browserShots.push(toolMessage)
+            transientImages.push(toolMessage)
           }
           if (!finishReason) {
             toolCount++
@@ -1408,7 +1441,7 @@ export function activate(context: vscode.ExtensionContext): void {
         if (lastRow?.streaming) session.rows.pop()
       }
     } finally {
-      for (const shot of browserShots) delete shot.images
+      for (const message of transientImages) delete message.images
     }
     if (!isOpen(session)) return
     const files: FileReview[] = []
@@ -1431,6 +1464,11 @@ export function activate(context: vscode.ExtensionContext): void {
   async function finishTurn(session: DirectSession, turnId: string, turnStart: number, failure?: string): Promise<void> {
     await session.piQueue
     if (!isOpen(session) || session.turnId !== turnId) return
+    for (const step of session.activities?.values() ?? []) {
+      if (step.runId === turnId && (step.status === 'preparing' || step.status === 'running')) {
+        recordActivity(session, { ...step, status: failure ? 'failed' : 'interrupted' })
+      }
+    }
     session.compactRequested = false
     applyModelChange(session)
     if (session.steers?.length) session.pendingQueue.unshift(...session.steers)
@@ -1634,6 +1672,11 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       case 'link': {
         if (typeof data.text !== 'string' || data.text.length > 4096) return
+        if (/^[a-z]:(?:\/(?!\/)|%5c)/i.test(data.text)) {
+          let path
+          try { path = decodeURIComponent(data.text) } catch { return }
+          return openReference(fileReference(currentFolder(), path), false)
+        }
         const ref = markdownFileLink(data.text)
         if (ref) return openReference(ref, Boolean('folder' in ref && ref.folder))
         let target
@@ -1742,7 +1785,7 @@ export function activate(context: vscode.ExtensionContext): void {
       case 'send': case 'queue': case 'steer': {
         if (!directSession || typeof data.text !== 'string') return
         if (data.text.length > 100000) return post({ error: 'Le message dépasse 100 000 caractères.' })
-        const text = data.text.trim()
+        const text = data.text.trimEnd()
         if (!text && !data.image) return
         if (text === '/compact' && !data.image) return requestCompaction(directSession, true)
         const image = parseImage(data.image)
@@ -1771,7 +1814,7 @@ export function activate(context: vscode.ExtensionContext): void {
       view = current
       viewReady = false
       const web = current.webview
-      web.options = { enableScripts: true, localResourceRoots: [media] }
+      web.options = { enableScripts: true, localResourceRoots: [media, webviewAssets] }
       const nonce = randomBytes(18).toString('base64')
       const asset = (name: string): string => web.asWebviewUri(Uri.joinPath(media, name)).toString()
       const listener = web.onDidReceiveMessage((data: WebviewMessage) => {
@@ -1792,6 +1835,7 @@ export function activate(context: vscode.ExtensionContext): void {
       })
       web.html = readFileSync(Uri.joinPath(media, 'chat.html').fsPath, 'utf8')
         .replaceAll('NONCE', nonce).replace('STYLE_URI', asset('chat.css'))
+        .replace('DRAFT_URI', web.asWebviewUri(Uri.joinPath(webviewAssets, 'draft.js')).toString())
         .replace('SCRIPT_URI', asset('chat.js')).replace('CSP_SOURCE', web.cspSource)
     }
   }, { webviewOptions: { retainContextWhenHidden: true } }))
