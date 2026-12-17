@@ -178,22 +178,26 @@ function updateActivity() {
   activity.hidden = !state.running
   const run = runs.get(state.runId)
   toggle.disabled = !run?.steps.size
-  $('#working').textContent = state.approval ? t('Approbation requise') :
+  const compact = state.compacting
+  activity.classList.toggle('compacting', Boolean(compact))
+  $('#working').textContent = compact ? t('Compaction du contexte…') : state.approval ? t('Approbation requise') :
+    state.compactRequested ? t('Compaction en attente') :
     [t('En cours'), effortLabel(state.activeEffort)].filter(Boolean).join(' · ')
-  $('#step-count').textContent = run?.stepCount || ''
+  $('#step-count').textContent = compact ? compact.current + ' / ' + compact.total : run?.stepCount || ''
   const phase = { queued: t('En file d’attente'), preparing: t('Préparation'), starting: t('Démarrage'), waiting: t('En attente') }
   const last = $('#messages').lastElementChild
   const streaming = last?.dataset.run === state.runId && last?.getAttribute('aria-busy') === 'true'
   const current = run?.list.lastElementChild?.step
   const thinking = current?.type === 'reasoning' && current.status === 'running'
   const executing = Boolean(run?.activeTools.size)
-  const tracking = state.running && !state.pending
+  const tracking = state.running && !state.pending && !compact
   const tools = $('#tool-state')
   tools.firstElementChild.setAttribute('aria-current', String(Boolean(tracking && executing)))
   tools.querySelector('.think').hidden = !thinking
   tools.querySelector('.think').setAttribute('aria-current', String(Boolean(tracking && thinking)))
   tools.lastElementChild.setAttribute('aria-current', String(Boolean(tracking && !thinking && !executing && !streaming)))
-  const status = state.pending ? t(state.approval ? 'Approbation requise' : 'Votre réponse est attendue') :
+  const status = compact ? t('Résumé du contexte') + ' · ' + compact.current + ' / ' + compact.total :
+    state.pending ? t(state.approval ? 'Approbation requise' : 'Votre réponse est attendue') :
     thinking ? t('Réflexion en cours') : executing ? t('Exécution en cours') : streaming ? t('Réponse en cours') :
       phase[state.phase] || t('En attente de ') + (state.activeModel || 'DeepAI')
   const line = $('#phase')
@@ -339,9 +343,9 @@ document.addEventListener('keydown', event => {
 
 let contextKey
 function renderContext(context) {
-  const { used, total, input, output, model } = context || {}
+  const { used, total, input, output, model, triggerTokens } = context || {}
   const locale = document.documentElement.lang
-  const key = [locale, used, total, input, output, model].join('|')
+  const key = [locale, used, total, input, output, model, triggerTokens].join('|')
   if (contextKey === key) return
   contextKey = key
   contextWrap.hidden = ![used, total, input, output].every(Number.isSafeInteger) || used <= 0 || total <= 0
@@ -352,7 +356,16 @@ function renderContext(context) {
   const ratio = used / total
   const format = n => n.toLocaleString(locale)
   const percent = ratio.toLocaleString(locale, { style: 'percent', maximumFractionDigits: 1 })
-  contextWrap.dataset.level = ratio >= 0.9 ? 'full' : ratio >= 0.75 ? 'warn' : 'ok'
+  const trigger = $('#context-trigger')
+  const mark = contextTip.querySelector('.context-bar span')
+  trigger.hidden = mark.hidden = !Number.isSafeInteger(triggerTokens) || triggerTokens <= 0
+  if (!trigger.hidden) {
+    const threshold = triggerTokens / total
+    mark.style.left = Math.min(100, threshold * 100) + '%'
+    trigger.textContent = t('Compaction à {n}').replace('{n}', format(triggerTokens)) +
+      ' · ' + threshold.toLocaleString(locale, { style: 'percent', maximumFractionDigits: 1 })
+  }
+  contextWrap.dataset.level = ratio >= 0.9 ? 'full' : used >= (triggerTokens || total * 0.75) ? 'warn' : 'ok'
   const width = Math.min(100, ratio * 100)
   contextMeter.querySelector('.fill').style.strokeDasharray = width + ' 100'
   contextTip.querySelector('.context-bar i').style.width = width + '%'
@@ -1498,6 +1511,7 @@ function commandsMenu({ skills, commands, tools }, hint, editor = []) {
       items.push({ label: '/skills', note: t('Voir les Skills'), run: range => insert('/skills', range, true) })
       items.push({ label: '/mcp', note: t('Outils MCP'), run: range => insert('/mcp', range, true) })
       items.push({ label: '/new', note: t('Nouveau fil sans historique'), run: range => { insert('', range); post('new') } })
+      items.push({ label: '/compact', note: t('Compacter le contexte'), run: range => { insert('', range); post('compact') } })
       if (!$('#model').disabled) action('/model', t('Modèle'), '#model')
       if (!$('#mode').disabled) action('/permissions', t('Autorisations'), '#mode')
       if (state.levels?.length && !$('#thinking').disabled) action('/think', t('Réflexion'), '#thinking')
@@ -1754,6 +1768,10 @@ window.addEventListener('message', ({ data }) => {
     $('#messages').replaceChildren()
     $('#earlier').hidden = !data.earlier
     issue = ''
+  }
+  if (typeof data.compactNotice === 'string') {
+    issue = data.compactNotice
+    account = false
   }
   if (data.error) {
     issue = data.error

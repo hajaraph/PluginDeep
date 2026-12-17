@@ -43,6 +43,7 @@ export interface PiEntry extends JsonRecord {
   modelId?: string
   thinkingLevel?: string
   firstKeptEntryId?: string
+  details?: { preservedUserId?: string }
   summary?: string
   displayText?: string
   message?: PiMessage
@@ -176,6 +177,11 @@ function parsePiSession(text: string): PiSession | undefined {
         const at: number = entry.firstKeptEntryId ? messageIds.indexOf(entry.firstKeptEntryId) : -1
         const keptIds: string[] = at >= 0 ? messageIds.slice(at) : []
         const kept: ApiMessage[] = at >= 0 ? messages.slice(at) : []
+        const pinned = entry.details?.preservedUserId ? messageIds.indexOf(entry.details.preservedUserId) : -1
+        if (pinned >= 0 && pinned < at && messages[pinned].role === 'user') {
+          kept.unshift(messages[pinned])
+          keptIds.unshift(messageIds[pinned])
+        }
         messages.length = 0
         messageIds.length = 0
         messages.push({ role: 'user', content: SUMMARY_PREFIX + '\n' + entry.summary }, ...kept)

@@ -68,6 +68,14 @@ Hover over the context ring or focus it with the keyboard to see the last measur
 
 When a tool needs your approval, review the action and its destination above the message field. Choose **Allow once** or **Deny**. Pausing or leaving the thread cancels the pending request. Your draft stays in the input field.
 
+### Context compaction
+
+The context tooltip shows the automatic threshold. Before each agent request, PluginDeep checks the latest measured usage plus an estimate for new tool results and instructions. With no reading, it estimates the pending request. Pi and DSH use the Desktop compaction settings in `~/.deepai-code/userdata/deepai/pi/deepai/settings.json`. By default, the threshold is 75% of the model window, capped at 320,000 tokens. The default recent history budget is 20,000 tokens.
+
+Use `/compact` to summarize earlier exchanges before the threshold. During a task, the command waits for the current response and tool results. The latest user instruction and its attachments stay in the conversation alongside recent messages and complete tool groups. Older text and file references are summarized in successive blocks. Each block can consume Theos. The panel displays progress and the summary when it is ready. The gauge returns with the next measured request.
+
+If a summary fails or is interrupted, PluginDeep retains the previous history. After a failure it displays a warning and skips further automatic attempts for that task. Use `/compact` to retry. The original entries stay in the local session log.
+
 While the panel is visible, the header checks the DeepAI account balance about every 30 seconds. The signed change compares the last two readings and includes other activity on that account. Hover over the balance to see the time of the last reading. If a refresh fails, the last known amount is dimmed and the change disappears. An unknown balance appears as a dash.
 
 On Windows, automatic shell selection uses an installed Bash or sh for recognizable Unix searches such as `grep -rn "shared/" src --include="*.ts" | grep "import"`. The plugin selects the shell before approval and runs the command once. An explicit shell selection takes precedence.

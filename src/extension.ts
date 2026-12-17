@@ -11,7 +11,8 @@ import { FILE_TOOLS } from './agent/tool-schema.ts'
 import { executeTool, normalizeArgs, resolveInside } from './agent/tools.ts'
 import { inspectionDefinitions, isProjectOverview, replyText, ToolProgress } from './agent/tool-turn.ts'
 import { searchWeb, webSearchTool, type WebSource } from './agent/web-search.ts'
-import { compactionBoundary, messagesForModel, selectModel, type ModelSelection } from './agent/conversation.ts'
+import { messagesForModel, selectModel, type ModelSelection } from './agent/conversation.ts'
+import { planCompaction, projectedUsage, summarizeHistory, type CompactionProgress } from './agent/compaction.ts'
 import { parseImage } from './agent/file-content.ts'
 import { contextReading, tokenUsage, SUMMARY_PREFIX, piSessionsDir, parsePiSession, sessionHeader, newSessionId, piEntry, piUserEntry, piAssistantEntry, piToolResultEntry, titleFromContent, type PiEntry, type ContextReading } from './agent/pi-history.ts'
 import { profileForModel, loadAgentsContext, loadSkills, skillCatalog, expandSkillMentions, skillTool, loadSkillBlock, type Profile, type SkillEntry } from './agent/agent-context.ts'
@@ -68,6 +69,9 @@ interface DirectSession {
   piMessageIds?: string[]
   piQueue?: Promise<void>
   lastUsage?: ContextReading
+  compacting?: CompactionProgress
+  compactRequested?: boolean
+  compactionFailed?: boolean
   previewImages?: Map<string, ImageAttachment[]>
   skillsCache?: Promise<SkillEntry[]>
   skillsKey?: string
@@ -399,6 +403,7 @@ export function activate(context: vscode.ExtensionContext): void {
       sending: false, running: Boolean(session?.busy), runId: session?.turnId,
       phase: session?.busy ? 'waiting' : undefined,
       pending: Boolean(session?.approval), approval: session?.approval?.request,
+      compacting: session?.compacting, compactRequested: session?.compactRequested,
       model: model?.name || model?.id, provider: t('DeepAI direct'),
       project: folder ? basename(folder) : t('DeepAI direct'),
       title: t('DeepAI direct'),
@@ -433,7 +438,8 @@ export function activate(context: vscode.ExtensionContext): void {
     if (!reading?.modelId) return
     const model = session?.models.find(entry => entry.id === reading.modelId)
     if (!model?.contextWindow) return
-    return { ...reading, total: model.contextWindow, model: model.name || model.id }
+    const limits = compactionFor(desktopSettingsCache?.pi, model.id, model.contextWindow)
+    return { ...reading, total: model.contextWindow, model: model.name || model.id, triggerTokens: limits?.triggerTokens }
   }
 
   // Affichage lisible du coût Theos d'un modèle (theosPerRequest / theosPerSecond).
@@ -819,48 +825,49 @@ export function activate(context: vscode.ExtensionContext): void {
     })
   }
 
-  async function maybeCompact(session: DirectSession): Promise<void> {
+  async function maybeCompact(session: DirectSession, overhead = 0): Promise<void> {
+    const client = directClient
+    const model = session.model
+    const signal = session.abort?.signal
+    if (!client || !model || !signal || signal.aborted || session !== directSession) return
+    const manual = session.compactRequested
+    session.compactRequested = false
+    if (!manual && session.compactionFailed) return
+    const limits = compactionFor(desktopSettingsCache?.pi, model.id, model.contextWindow ?? 131072)
+    if (!limits) return
+    const history = session.history
+    const used = projectedUsage(history, session.lastUsage?.used, overhead)
+    const plan = planCompaction(history, limits, used, manual)
+    if (!plan) {
+      if (manual) post({ compactNotice: t('Aucun ancien échange à compacter.'), state: directState() })
+      return
+    }
     try {
-      const client = directClient
-      const model = session.model
-      if (!client || !model) return
-      const limits = compactionFor((await desktopSettings()).pi, model.id, model.contextWindow ?? 131072)
-      const used = session.lastUsage?.used
-      if (!limits || !used || used < limits.triggerTokens) return
-      const history = session.history
-      if (history.length < 3) return
-      let estimate = 0
-      let split = history.length
-      for (let i = history.length - 1; i >= 0; i--) {
-        const size = Math.ceil(JSON.stringify(history[i].content ?? '').length / 4) + 4
-        if (estimate + size > limits.keepRecentTokens && i < history.length - 1) break
-        estimate += size
-        split = i
-      }
-      split = compactionBoundary(history, split)
-      const dropped = history.slice(0, split)
-      const kept = history.slice(split)
-      if (!dropped.length || !kept.length) return
-      const transcript = dropped.map(message =>
-        (message.role === 'tool' ? 'outil' : message.role) + ': ' + String(message.content ?? '')
-      ).join('\n').slice(0, 60000)
-      const result = await client.chat({
-        model, effort: undefined, signal: session.abort?.signal,
-        messages: [{ role: 'user', content: 'Résume en français, de façon compacte mais fidèle (objectifs, décisions, fichiers modifiés, tâches restantes), cette conversation...\n\n' + transcript }]
+      const { split, pinned } = plan
+      const result = await summarizeHistory(client, model, history.slice(0, split), signal, step => {
+        session.compacting = step
+        post({ state: directState() })
       })
-      const summary = String(result?.text || '').trim()
-      if (!summary || result.finish === 'length' || result.finish === 'content_filter') return
-      session.history = [{ role: 'user', content: SUMMARY_PREFIX + '\n' + summary }, ...kept]
-      const keptIds = (session.piMessageIds || []).slice(split)
+      if (session !== directSession || signal.aborted) return
+      const { summary, readFiles, modifiedFiles } = result
+      const kept = history.slice(split)
+      const ids = session.piMessageIds || []
+      const keptIds = ids.slice(split)
+      if (pinned >= 0) kept.unshift(history[pinned])
       if (session.piFile) {
         const entry = piEntry('compaction', session.piLastId, {
-          summary, firstKeptEntryId: keptIds[0] || null,
-          tokensBefore: used, details: { readFiles: [] }, fromHook: false
+          summary, firstKeptEntryId: keptIds[0], tokensBefore: used,
+          details: { readFiles, modifiedFiles, preservedUserId: ids[pinned] }, fromHook: false
         })
         piAppendEntry(session, entry)
+        await session.piQueue
+        if (!session.piFile) throw new Error('Session unavailable')
+        if (pinned >= 0) keptIds.unshift(ids[pinned])
         session.piMessageIds = [entry.id, ...keptIds]
       }
+      session.history = [{ role: 'user', content: SUMMARY_PREFIX + '\n' + summary }, ...kept]
       session.lastUsage = undefined
+      session.compactionFailed = false
       const id = randomBytes(16).toString('hex')
       const note = t('Contexte compacté.') + '\n\n' + summary
       const row: MessageRow = {
@@ -869,8 +876,35 @@ export function activate(context: vscode.ExtensionContext): void {
         model: model.name || model.id
       }
       session.rows.push(row)
-      post({ messages: [row] })
-    } catch { /* la compaction ne doit jamais bloquer l'envoi */ }
+      if (session === directSession) post({ messages: [row], compactNotice: '' })
+    } catch {
+      if (session !== directSession || signal.aborted) return
+      // Un seul essai automatique par tâche en cas d’échec, pour éviter les appels payants en boucle.
+      session.compactionFailed = true
+      post({ compactNotice: t('Échec de la compaction. Historique conservé. Réessayez avec /compact.') })
+    } finally {
+      session.compacting = undefined
+      if (session === directSession) post({ state: directState() })
+    }
+  }
+
+  async function requestCompaction(session: DirectSession, sent = false): Promise<void> {
+    if (!session.model || !directClient || !session.models.includes(session.model)) {
+      return post({ error: t('Choisissez un modèle.'), state: directState() })
+    }
+    if (!session.compacting) session.compactRequested = true
+    if (session.busy) return post({ sent, state: directState() })
+    const turnId = randomBytes(16).toString('hex')
+    const started = Date.now()
+    session.turnId = turnId
+    session.busy = true
+    session.abort = new AbortController()
+    post({ sent, state: directState() })
+    try {
+      await maybeCompact(session)
+    } finally {
+      if (session === directSession) await finishTurn(session, turnId, started)
+    }
   }
 
   function findSessionImage(session: DirectSession | undefined, id: string): ImageAttachment | undefined {
@@ -917,6 +951,7 @@ export function activate(context: vscode.ExtensionContext): void {
     if (queueIndex !== undefined) session.pendingQueue.splice(queueIndex, 1)
     const pausedPrompt = session.taskPaused ? session.rows.filter(row => row.role === 'user').at(-1)?.text : undefined
     session.busy = true
+    session.compactionFailed = false
     session.taskPaused = false
     const abortController = new AbortController()
     session.abort = abortController
@@ -947,7 +982,6 @@ export function activate(context: vscode.ExtensionContext): void {
       await piEnsureSession(session, root)
       if (session !== directSession) return
       addUserMessage(session, text, userText, image, queueIndex === undefined)
-      await maybeCompact(session)
       const native = root && !isolated ? await getShellContext() : undefined
       const prepareTools = async (request: string) => {
         const hasSkillTool = profile === 'dsh' && skills.some(skill => !skill.manual)
@@ -982,8 +1016,6 @@ export function activate(context: vscode.ExtensionContext): void {
           profile = profileForModel(model)
           skills = await sessionSkills(session, root, profile)
           if (session !== directSession) return
-          if (!abortController.signal.aborted) await maybeCompact(session)
-          if (session !== directSession) return
           if (session.nextModel || abortController.signal.aborted) continue
         }
         let steered = false
@@ -1011,6 +1043,11 @@ export function activate(context: vscode.ExtensionContext): void {
           if (session !== directSession) return
           if (session.nextModel || session.steers?.length || abortController.signal.aborted) continue
         }
+        const tools = finishReason ? [] : [...turn.defs, ...turn.mcp.defs]
+        const overhead = session.lastUsage ? 0 : Buffer.byteLength(turn.system) + Buffer.byteLength(JSON.stringify(tools))
+        await maybeCompact(session, overhead)
+        if (session !== directSession) return
+        if (session.nextModel || session.steers?.length || abortController.signal.aborted) continue
         const assistantId = randomBytes(16).toString('hex')
         const assistantRow: MessageRow = {
           id: assistantId, role: 'assistant', text: '', markdownHtml: '', streaming: true,
@@ -1029,7 +1066,6 @@ export function activate(context: vscode.ExtensionContext): void {
           emit: step => post({ activities: [step] })
         })
         finishThink = think.finish
-        const tools = finishReason ? [] : [...turn.defs, ...turn.mcp.defs]
         const system = finishReason
           ? turn.system + '\n\n' + finishReason + ' Answer the current request now using the results already obtained. State any missing information. No further tools are available.'
           : turn.system + repeatHint
@@ -1251,6 +1287,7 @@ export function activate(context: vscode.ExtensionContext): void {
         }
         post({ messages: [{ ...assistantRow }] })
       }
+      if (session.compactRequested) await maybeCompact(session)
     } catch (error) {
       if (session !== directSession) return
       const aborted = error && typeof error === 'object' && (error as { name?: unknown }).name === 'AbortError'
@@ -1270,7 +1307,12 @@ export function activate(context: vscode.ExtensionContext): void {
     } finally {
       for (const shot of browserShots) delete shot.images
     }
+    return finishTurn(session, turnId, turnStart, failure)
+  }
+
+  async function finishTurn(session: DirectSession, turnId: string, turnStart: number, failure?: string): Promise<void> {
     if (session !== directSession) return
+    session.compactRequested = false
     applyModelChange(session)
     if (session.steers?.length) session.pendingQueue.unshift(...session.steers)
     session.steers = undefined
@@ -1454,6 +1496,9 @@ export function activate(context: vscode.ExtensionContext): void {
         if (!['http', 'https', 'mailto'].includes(target.scheme)) return
         return env.openExternal(target)
       }
+      case 'compact':
+        if (directSession) return requestCompaction(directSession)
+        return
       case 'toolApproval': {
         const session = directSession
         const approval = session?.approval
@@ -1540,6 +1585,7 @@ export function activate(context: vscode.ExtensionContext): void {
         if (data.text.length > 100000) return post({ error: 'Le message dépasse 100 000 caractères.' })
         const text = data.text.trim()
         if (!text && !data.image) return
+        if (text === '/compact' && !data.image) return requestCompaction(directSession, true)
         const image = parseImage(data.image)
         if (data.image && !image) return post({ error: t('Image invalide. Formats acceptés : PNG, JPEG, WebP ou GIF, 10 Mo maximum.'), state: directState() })
         if (directSession.busy) {

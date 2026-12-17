@@ -347,6 +347,10 @@ body > footer { padding:7px 10px 15px }
 #working { font-size:1.08em; font-weight:600; color:var(--vscode-foreground) }
 #step-count { margin-left:auto; font-variant-numeric:tabular-nums; flex:none }
 #step-count:empty { display:none }
+#activity.compacting #step-count { color:var(--accent) }
+#activity.compacting #activity-toggle[aria-expanded=false] ~ #steps { display:none }
+#activity.compacting #activity-toggle[aria-expanded=false] ~ #phase { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+#activity.compacting #activity-toggle { padding-bottom:9px }
 #phase { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding:4px 0 2px; line-height:1.5 }
 #activity-toggle[aria-expanded=true] ~ #phase { margin-top:4px; padding-top:6px; border-top:1px solid var(--glass-edge) }
 #tool-state { padding-bottom:3px }
@@ -435,8 +439,10 @@ button.mention:hover span { text-decoration:underline }
 #context-tip::after { content:''; position:absolute; inset:100% 0 auto; height:7px }
 .context-heading,.context-parts { justify-content:space-between }
 #context-percent { color:var(--meter); font-weight:600 }
-.context-bar { height:5px; background:var(--glass-edge); margin:9px 0 7px; border-radius:8px }
+.context-bar { position:relative; height:5px; background:var(--glass-edge); margin:9px 0 7px; border-radius:8px }
 .context-bar i { display:block; height:100%; background:var(--meter); border-radius:inherit }
+.context-bar span { position:absolute; top:-2px; height:9px; width:2px; margin-left:-1px; border-radius:2px; background:var(--vscode-foreground) }
+#context-trigger { margin-top:5px; font-size:.94em }
 .context-parts,#context-source { font-size:.92em; color:var(--subtle) }
 .context-parts { margin-top:2px }
 #context-source { margin-top:8px; padding-top:7px; border-top:1px solid var(--glass-edge); overflow-wrap:anywhere }
