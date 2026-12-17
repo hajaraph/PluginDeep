@@ -147,6 +147,12 @@
     "configuration": {
       "title": "PluginDeep",
       "properties": {
+        "pluginDeep.webSearch.enabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "%webSearch%"
+        },
         "pluginDeep.validation.afterEdits": {
           "type": "boolean",
           "default": true,

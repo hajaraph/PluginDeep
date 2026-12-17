@@ -243,9 +243,14 @@ details.progress[open] > summary::before { transform:rotate(90deg) }
 .activity-details[open] summary::after { transform:rotate(45deg) }
 .progress .activity-details pre { max-height:25vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; margin:0 4px 8px var(--step-indent); padding:6px }
 .progress .activity-details .read-output { white-space:pre; background:none; border:0; padding:4px 0 }
+.progress .activity-details .web-sources { font:inherit; white-space:normal; padding:0 8px 6px; background:none; border:0 }
+.web-sources a { display:block; color:var(--accent); line-height:1.4; padding-top:5px }
+.web-sources a:not(:first-child) { margin-top:7px; border-top:1px solid var(--border) }
+.web-sources small { display:block; color:var(--subtle); font-size:.9em }
+.web-sources span { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; color:var(--subtle); margin-top:2px }
 .browser-shot { display:block; padding:0; margin-bottom:6px; cursor:zoom-in; width:100% }
 .browser-shot img { width:100%; max-height:18vh; object-fit:contain }
-#mode[data-mode=sandbox] { color:var(--vscode-charts-green,#64be92) }
+#sandbox-lock { color:var(--vscode-charts-green,#64be92); padding:4px 10px; font-size:.9em }
 .progress .activity-details .think-output { font:inherit; line-height:1.55; background:none; border:0; border-left:1px solid var(--border); border-radius:0; padding:4px 10px; overflow-anchor:none }
 .delete-thread:disabled::before,
 #activity-toggle[aria-expanded=true] ~ #steps li[data-status=running]::before {
@@ -439,7 +444,7 @@ button.mention:hover span { text-decoration:underline }
   background-color:color-mix(in srgb,var(--vscode-menu-background,var(--vscode-editorWidget-background)) 95%,transparent); color:var(--vscode-menu-foreground,var(--vscode-foreground));
   box-shadow:0 5px 18px var(--vscode-widget-shadow, #0003); font-size:.94em
 }
-#picker.compact { bottom:41px; width:min(275px,100%); max-height:min(410px,68vh) }
+#picker.compact { bottom:calc(var(--toolbar-height,29px) + 12px); width:min(275px,100%); max-height:min(410px,68vh) }
 #picker.compact.models { width:min(365px,100%); background-color:var(--vscode-menu-background,var(--vscode-editorWidget-background,var(--glass-base))) }
 .model-filter { display:none }
 #picker.models .model-filter {
@@ -467,15 +472,23 @@ button.mention:hover span { text-decoration:underline }
 #choices small { flex:none; margin-left:auto; color:var(--subtle); white-space:nowrap; max-width:39%; overflow:hidden; text-overflow:ellipsis }
 #choices strong { display:block; font-weight:400; overflow:hidden; text-overflow:ellipsis }
 #choices .detail { display:block; font-size:.9em; color:var(--subtle); text-overflow:ellipsis; overflow:hidden }
-#picker.permissions { width:min(360px,100%) }
-#picker.permissions button { padding:7px 9px }
-#picker.permissions .detail { white-space:normal; line-height:1.35 }
-#picker.permissions button[data-mode="full-access"] strong { color:var(--vscode-editorWarning-foreground,#e5b76a) }
+#picker.permissions {
+  width:min(384px,100%); padding:7px; border-radius:18px; font-size:1em;
+  background-color:var(--vscode-menu-background,var(--vscode-editorWidget-background,var(--glass-base)))
+}
+#picker.permissions #caption { padding:7px 10px 9px; font-size:.96em }
+#picker.permissions #choices button { padding:8px 10px; gap:8px }
+#picker.permissions #choices strong { font-weight:600 }
+#picker.permissions .detail { white-space:normal; line-height:1.35; margin-top:2px; font-size:.96em }
+#picker.permissions button svg { color:var(--subtle) }
+#picker.permissions #choices button[aria-selected=true]::after { content:none }
+#picker.permissions button[data-mode="full-access"],#mode[data-mode="full-access"] { color:var(--vscode-charts-orange,#ff923d) }
+#picker.permissions button[data-mode="full-access"] :is(svg,.detail),#mode .down { color:inherit }
 #send { flex:none; background:var(--vscode-button-background); color:var(--vscode-button-foreground); width:29px; height:29px; border-radius:50% }
 #send:not(:disabled):hover { background:var(--vscode-button-hoverBackground) }
 #send svg { stroke-width:2.3 }
-#mode { position:relative; flex:none; font-size:.91em; padding:5px 8px; border-radius:99px }
-#mode[data-mode="full-access"] { color:var(--vscode-editorWarning-foreground,#e5b76a) }
+#mode { position:relative; flex:none; gap:4px; font-size:.91em; padding:5px 8px; border-radius:99px }
+#mode[data-mode="full-access"] { background:color-mix(in srgb,currentColor 9%,transparent) }
 #mode:is(:hover,:focus-visible):enabled { background:color-mix(in srgb,var(--vscode-foreground) 11%,transparent) }
 #mode:is(:hover,:focus-visible):enabled[aria-expanded=false]::after {
   content:attr(data-tip); position:absolute; bottom:calc(100% + 5px); left:-28px; z-index:2;
@@ -485,6 +498,7 @@ button.mention:hover span { text-decoration:underline }
 .elapsed { display:flex; align-items:center; gap:10px; margin:14px 0; color:var(--subtle); font-size:.93em }
 .elapsed::after { content:""; flex:1; height:1px; background:currentColor; opacity:.22 }
 @media(max-width:380px) { #mode { font-size:.82em } }
+@media(max-width:340px) { #mode .down { display:none } #mode { padding-inline:4px } }
 @media(max-width:295px) { .model-group { font-size:.85em } }
 @media(max-height:410px) { #welcome { padding:10px 0 } .mark { display:none } #prompt { min-height:2em } }
 @media(max-height:480px) { #steps ol { max-height:18vh } }

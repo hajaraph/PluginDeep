@@ -9,7 +9,7 @@ type ToolArgs = Record<string, unknown>
 interface ShellContext { command?: ToolDefinition; guidance: string; files: Map<ShellName, string>; shell?: ShellName }
 
 function commandDefinition(host: string, shell: ShellName, available: ShellName[]): ToolDefinition {
-  return tool('run_command',
+  return tool('run_host_command',
     `Run tests, builds, scripts or other CLI commands in the workspace root on ${host} (default shell: ${shell}). For project exploration use list_files, search and read_file. Output is returned directly. Do not redirect it to scratch files.`, {
       command: { type: 'string', description: `Use ${shell} syntax unless selecting another shell explicitly.` },
       shell: {
@@ -89,15 +89,13 @@ export async function detectTools(platform: NodeJS.Platform, env: NodeJS.Process
   let guidance
   if (shell) {
     command = commandDefinition(host, shell, available)
-    guidance = `run_command executes on ${host}. ` +
+    guidance = `run_host_command executes on ${host}. ` +
       `Use shell="auto" (default: ${shell}). Available shells: ${available.join(', ')}. ` +
       `Use the selected shell's syntax directly, without wrapping it in another shell. ` +
       commandSyntax(shell, platform)
-    if (win) guidance += files.has('bash') || files.has('sh')
-      ? ' Leave shell on auto for Unix searches such as grep. Do not mix Unix and PowerShell pipeline commands.'
-      : ' Use the search tool instead of Unix grep.'
+    if (win) guidance += ' Use run_command for virtual Unix pipelines. Do not mix Unix and PowerShell syntax.'
   } else {
-    guidance = `No supported shell detected on ${host}. Command execution is unavailable.`
+    guidance = `No supported native shell on ${host}. Command execution is unavailable on the host.`
   }
   return { command, guidance, files, shell }
 }
@@ -153,7 +151,7 @@ function normalizeShell(value: unknown, { shell, files }: ShellContext): ShellNa
 
 export async function runCommandTool(args: ToolArgs, root: string, signal?: AbortSignal): Promise<string> {
   const command = args.command
-  if (typeof command !== 'string' || !command.trim()) return 'Erreur (run_command) : commande manquante.'
+  if (typeof command !== 'string' || !command.trim()) return 'Erreur (run_host_command) : commande manquante.'
   const context = await getShellContext()
   const shell = normalizeShell(args.shell, context)
   if (signal?.aborted) return '[code ABORTED] (annulé)'
@@ -164,7 +162,7 @@ export async function runCommandTool(args: ToolArgs, root: string, signal?: Abor
     execFile(file, SHELL_ARGS[shell](command), options, (error, stdout, stderr) => resolve({ error, stdout, stderr }))
   })
   if (error?.code === 'ENOENT') {
-    return `Erreur (run_command) : shell "${shell}" ou dossier de travail introuvable. Rechargez la fenêtre si les shells ont changé.`
+    return `Erreur (run_host_command) : shell "${shell}" ou dossier de travail introuvable. Rechargez la fenêtre si les shells ont changé.`
   }
   if (signal?.aborted) return '[code ABORTED] (annulé)'
   const output = [stdout, stderr].filter(Boolean).join('\n').trim()

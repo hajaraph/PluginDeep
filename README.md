@@ -14,19 +14,37 @@ The panel detects the server or starts it without a window, with the profile `~/
 
 The **DeepAI direct** button opens browser sign-in and saves the account key in VS Code Secret Storage. **Chat direct** opens the model picker and streams replies. Reads run automatically. Writes, shell commands and MCP calls follow the permission level in the panel. Set `pluginDeep.agent.maxSteps` to limit tool calls per turn. The plugin saves conversations in Pi JSONL format under `~/.deepai-code/userdata/deepai/pi/deepai/sessions/` for both profiles.
 
-## Sandbox and validation
+## Permissions, sandbox and validation
 
-Select **In-memory sandbox** in the chat permissions menu. Try asking the model to run `grep -rn "shared/" src --include="*.ts" | grep "import"`. Bash pipelines run in a virtual filesystem under `/project`, including on Windows. Plain JavaScript tests use QuickJS with `assert` and `console.log`. The sandbox exposes no host shell, package manager, network tool or MCP server. Unsupported commands fail without a host retry.
+All three approval levels have access to the virtual terminal. Reading project files and inspecting the project require no confirmation.
 
-The first tool call copies up to 2,500 text files (1 MiB each, 12 MiB total), excluding hidden paths, dependencies and common build outputs. Virtual edits persist across calls in the active thread. Use **Sandbox — Review virtual changes** or **Sandbox — Discard virtual changes** in the Command Palette. Switching modes or threads, disconnecting or reloading drops the copy. A timeout or interrupted command may require a reset.
+| Permission | Virtual commands and JavaScript | File edits | Host commands, project checks, browser, web search and MCP calls |
+| --- | --- | --- | --- |
+| Ask for approval (default) | Ask | Ask | Ask |
+| Auto | Allow | Allow | Ask |
+| Full access | Allow | Allow | Allow |
+
+The default terminal (`run_command`) runs virtual Bash under `/project`, including on Windows. Try `grep -rn "shared/" src --include="*.ts" | grep "import"`. Tests in `sandbox_js` use QuickJS with `assert` and `console.log`. Unsupported virtual commands fail without an automatic host retry. The model can explicitly use `run_host_command` for installed programs such as Node.js and PowerShell. The step list identifies **Sandbox** and **Host** commands.
+
+By default, file tools read and edit the real project. To restrict the model's tools to the in-memory copy, enable **+ → Sandbox only**. This independent lock also blocks host commands, project checks, browser tools and MCP in Full access. The previous sandbox setting keeps this lock enabled on upgrade. The previous Auto-accept edits setting maps to Auto.
+
+The first virtual call copies up to 2,500 text files (1 MiB each, 12 MiB total), excluding hidden paths, dependencies and common build outputs. The snapshot persists across calls and permission changes in the active thread. It does not mirror subsequent host changes. Use **Sandbox — Review virtual changes** or **Sandbox — Discard virtual changes** in the Command Palette. Discarding the copy, switching threads, disconnecting or reloading drops virtual edits. The next virtual call takes a fresh snapshot. A timeout or interrupted command may require a reset.
 
 This is an interpreter-based test environment with a 10-second execution limit per call. It does not provide OS-level isolation. Normal DeepAI requests, chat history and attachments still apply. Only use trusted projects and avoid sharing sensitive files.
 
-Other permission modes can run real project checks, with the selected approval policy. Set `pluginDeep.validation.afterEdits` to false to disable automatic checks after edits (up to three per turn). Standalone virtual commands in these modes use fresh disposable copies.
+Set `pluginDeep.validation.afterEdits` to false to disable automatic checks after real edits (up to three per turn).
 
 For browser checks, install Python Playwright with `python -m pip install "playwright>=1.48"` and `python -m playwright install chromium`. The browser tool starts a temporary static or project development server, tests a local page and returns console events and a screenshot. Project scripts execute on the host. Vision models may receive the screenshot.
 
 **Test model tool calling** uses a simulated file and up to two real API calls per selected model. No project file is required. Provider charges and rate limits apply.
+
+## Web search
+
+Models supporting tool calls can use `web_search` to find public documentation and current information. For example, ask “Search the web for the VS Code webview documentation and cite the official guide.” Expand the web search step to see the query, links and excerpts from up to five results.
+
+PluginDeep sends the model's search terms to [Exa's hosted MCP service](https://exa.ai/mcp) on demand. It requires no API key or local MCP configuration. The request excludes chat history, project files and DeepAI account credentials. Review the search terms for sensitive information before approving. Full access sends searches without confirmation. Provider rate limits may apply.
+
+Disable `pluginDeep.webSearch.enabled` in VS Code to remove this built-in tool. **Sandbox only** also prevents its use. Run the optional live search test by setting `PLUGINDEEP_WEB_TEST=1` before `npm test`.
 
 ## Project layout
 
@@ -75,7 +93,7 @@ MCP servers come from `~/.agents/mcp.json` and the active profile's `mcp.json`. 
 - Intermediate messages of the same task can be replayed while working. Once the response is finished, the panel groups them automatically with the steps. Click the counter to re-read them.
 - Change projects with the folder button. The clock and the title open the project conversations. Click the trash can, then **âœ“**, to delete the thread in DeepAI and its local differences permanently. **Ã—** or **Esc** cancels the request. The trash can is disabled while working on the thread. The **+** button prepares a new thread.
 - Under your messages, click **Copy message** to copy the text and its mentions. **Modify from this message** returns to the previous restore point and puts the request back in the input box, with its mentions and image. This action removes the message and the following exchanges from the thread after confirmation. You can keep files or restore them if DeepAI allows and the opened files are saved. This action is unavailable during a task or with pending messages.
-- Choose the model, reflection, and permissions for the next message, even during a task. The panel **In progress** keeps the settings of the active task. The change applies when the next message is sent.
+- Select the model, reasoning effort and permissions before sending a task. Permission controls are disabled while a task runs.
 - Type `@` then part of a path to choose a file or a folder of the open project. Folders come from the paths of the indexed files. Click a folder mention to find it in the explorer. The search covers the first 30,000 files returned by the editor. The panel excludes notably `.env` files, common secret keys, and Node dependencies.
 - A mention like `@rpc.js` becomes a Markdown link with an absolute path such as `D:/PluginDeep/rpc.js`. The label shows the file name and hovering reveals its Windows path. The plugin adds neither file content nor a read instruction. The model chooses which tools to use based on the thread permissions.
 - For a request with file mentions only, PluginDeep prepares the local review of the mentioned files. The starting copies remain local.

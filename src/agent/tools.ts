@@ -14,7 +14,7 @@ const MAX_SCAN = 20000
 
 const TOOL_KIND = {
   read_file: 'read', list_files: 'read', search: 'read', skill: 'read', tool_search: 'read',
-  write_file: 'write', edit_file: 'write', run_command: 'command'
+  write_file: 'write', edit_file: 'write', run_host_command: 'command'
 } as const
 
 function readableOutside(root: string, target: string): boolean {
@@ -47,7 +47,9 @@ const ARG_ALIASES: Record<string, Record<string, string>> = {
     text: 'query', pattern: 'query', regex: 'query', q: 'query',
     folder: 'path', dir: 'path', directory: 'path'
   },
-  run_command: { cmd: 'command' }
+  web_search: { q: 'query' },
+  run_command: { cmd: 'command' },
+  run_host_command: { cmd: 'command' }
 }
 
 // Les modèles confondent parfois les noms de paramètres entre outils
@@ -250,7 +252,7 @@ async function executeTool(name: string, args: unknown, root: string, signal?: A
       case 'edit_file': return await editFileTool(normalizedArgs, root)
       case 'list_files': return await listFilesTool(normalizedArgs, root)
       case 'search': return await searchTool(normalizedArgs, root)
-      case 'run_command': return await runCommandTool(normalizedArgs, root, signal)
+      case 'run_host_command': return await runCommandTool(normalizedArgs, root, signal)
       default: return `Outil inconnu : ${name}. Outils disponibles : ${Object.keys(TOOL_KIND).join(', ')}.`
     }
   } catch (error) {

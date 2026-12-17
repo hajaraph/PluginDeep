@@ -8,8 +8,9 @@ import { markdownFileLink, renderMarkdown } from './shared/markdown.ts'
 import { projectFiles, fileReference, folderReference, resolveFolderMention, resolveMention, type FileReference } from './shared/composer.ts'
 import { commandArgs, getShellContext } from './agent/native-shell.ts'
 import { FILE_TOOLS } from './agent/tool-schema.ts'
-import { TOOL_KIND, executeTool, resolveInside } from './agent/tools.ts'
+import { executeTool, normalizeArgs, resolveInside } from './agent/tools.ts'
 import { inspectionDefinitions, isProjectOverview, replyText, ToolProgress } from './agent/tool-turn.ts'
+import { searchWeb, webSearchTool, type WebSource } from './agent/web-search.ts'
 import { contextTokens, tokenUsage, SUMMARY_PREFIX, piSessionsDir, parsePiSession, sessionHeader, newSessionId, piEntry, piUserEntry, piAssistantEntry, piToolResultEntry, titleFromContent, type PiEntry } from './agent/pi-history.ts'
 import { profileForModel, loadAgentsContext, loadSkills, skillCatalog, expandSkillMentions, skillTool, loadSkillBlock, type Profile, type SkillEntry } from './agent/agent-context.ts'
 import { formatSelection } from './shared/helpers.ts'
@@ -18,12 +19,12 @@ import { thinkActivity } from './agent/think-activity.ts'
 import { ModelCatalog } from './deepai/model-catalog.ts'
 import { CHECK_IN_MIN_INTERVAL_MS, DeepAIClient, defaultEffort, detectMachineFingerprint, effortsForModel, isFreeModel } from './deepai/deepai-client.ts'
 import { compactionFor, loadDesktopSettings } from './config/desktop-settings.ts'
-import { DIRECT_MODES, loadPermissionMode, permissionMode, savePluginSettings, type DirectMode } from './config/plugin-settings.ts'
+import { DIRECT_MODES, loadPermissions, permissionMode, savePluginSettings, type DirectMode } from './config/plugin-settings.ts'
 import { connectMcp, mcpTurn, type McpConnection, type McpToolEntry } from './agent/mcp-client.ts'
 import english from '../media/en.json'
 import { Sandbox } from './validation/sandbox.ts'
 import { ValidationCycle, inspectProject } from './validation/project.ts'
-import { isolatedTools, validationTools, validationNames, validate } from './validation/tools.ts'
+import { isolatedTools, toolPolicy, usesSandbox, validationTools, validationNames, validate } from './validation/tools.ts'
 import { checkModel } from './validation/model-check.ts'
 type Attachment = ImageAttachment & { name: string }
 interface MessageRow {
@@ -40,6 +41,7 @@ interface MessageRow {
 interface QueueItem { id: string; text: string }
 interface DirectSession {
   sandbox?: Sandbox
+  sandboxOnly?: boolean
   pending?: boolean
   models: UpstreamModel[]
   model?: UpstreamModel
@@ -80,6 +82,7 @@ interface ToolArguments extends Record<string, unknown> {
 }
 interface ToolActivity {
   screenshot?: string
+  sources?: WebSource[]
   id: string
   runId: string
   ordinal: number
@@ -405,6 +408,7 @@ export function activate(context: vscode.ExtensionContext): void {
       imageHint: model && !modelSupportsImages(model) ? t('Ce modèle ne lit pas les images.') : undefined,
       context: contextUsage(session),
       modes: DIRECT_MODES, mode: session?.mode ?? 'approval-required',
+      sandboxOnly: Boolean(session?.sandboxOnly),
       queue: (session?.pendingQueue || []).map(item => ({
         id: item.id, label: item.text.split('\n')[0].slice(0, 120), editable: true, local: true
       })),
@@ -680,7 +684,7 @@ export function activate(context: vscode.ExtensionContext): void {
       directSession = { pending: true, models: [], model: undefined, history: [], rows: [], blocks: new Map(), busy: false, pendingQueue: [], taskPaused: false, steerText: undefined }
     }
     await settingsWrite
-    const mode = await loadPermissionMode()
+    const { mode, sandboxOnly } = await loadPermissions()
     if (clientInstance !== directClient) return
     await commands.executeCommand('pluginDeep.chat.focus')
     disconnect()
@@ -702,12 +706,12 @@ export function activate(context: vscode.ExtensionContext): void {
     const model = preferred || models.find(entry => entry.reasoning && isFreeModel(entry)) ||
       models.find(entry => entry.reasoning) || models[0]
     directSession = {
-      models, model, effortId: defaultEffort(model), mode,
+      models, model, effortId: defaultEffort(model), mode, sandboxOnly,
       history: [], rows: [], blocks: new Map(), busy: false, pendingQueue: [], taskPaused: false, steerText: undefined
     }
     await restorePiSession(directSession, currentFolder())
     if (generation !== id || clientInstance !== directClient) return
-    if (mode !== 'sandbox') void ensureMcpTools(currentFolder(), profileForModel(directSession.model))
+    if (!sandboxOnly) void ensureMcpTools(currentFolder(), profileForModel(directSession.model))
     commands.executeCommand('setContext', 'pluginDeep.open', true)
     post({ reset: true, connection: 'online', state: directState(), messages: directSession.rows })
     void watchTheos()
@@ -743,10 +747,17 @@ export function activate(context: vscode.ExtensionContext): void {
     switch (name) {
       case 'read_file': return { ...base, type: 'read', toolIcon: 'read', readPath: relPath(args.path) }
       case 'search': return { ...base, type: 'file_search', toolIcon: 'file_search', detail: args.query }
+      case 'web_search': return { ...base, type: 'web_search', toolIcon: 'web_search', label: 'Recherche web', detail: args.query }
       case 'list_files': return { ...base, type: 'file_search', toolIcon: 'list', detail: args.pattern || args.path }
       case 'write_file': return { ...base, type: 'file_change', toolIcon: 'write', detail: relPath(args.path) }
       case 'edit_file': return { ...base, type: 'file_change', toolIcon: 'edit', detail: relPath(args.path) }
-      case 'run_command': return { ...base, type: 'command_execution', toolIcon: 'command_execution', command: args.command, cwd: root }
+      case 'run_command':
+      case 'run_host_command': {
+        const virtual = name === 'run_command'
+        const target = virtual ? 'Sandbox' : t('Machine')
+        return { ...base, type: 'command_execution', toolIcon: 'command_execution',
+          command: target + ' · ' + (args.command || ''), cwd: virtual ? '/project' : root }
+      }
       default: return { ...base, toolIcon: 'dynamic_tool' }
     }
   }
@@ -766,28 +777,23 @@ export function activate(context: vscode.ExtensionContext): void {
     ].filter(Boolean).join('\n\n')
   }
 
-  function summarizeTool(name: string, args: unknown): string {
+  function summarizeTool(name: string, args: ToolArguments): string {
+    if (name === 'web_search') return t('Envoyer cette recherche à Exa ?') + '\n' + (args.query || '')
+    if (name === 'run_command' && args.command) return '[bash] ' + args.command
+    if (name === 'run_host_command' && args.command) return (args.shell ? '[' + args.shell + '] ' : '$ ') + args.command
     if (validationNames.has(name)) return name + '\n' + JSON.stringify(args, null, 2).slice(0, 2000)
-    let parsed: ToolArguments = args && typeof args === 'object' && !Array.isArray(args) ? args as ToolArguments : {}
-    if (typeof args === 'string') {
-      try { parsed = JSON.parse(args) as ToolArguments } catch { parsed = {} }
-    }
-    if (name === 'run_command' && parsed.command) return (parsed.shell ? '[' + parsed.shell + '] ' : '$ ') + parsed.command
-    if (parsed.path) return `${name} ${parsed.path}`
+    if (args.path) return `${name} ${args.path}`
     return name
   }
 
-  async function approveTool(session: DirectSession, name: string, args: unknown): Promise<boolean> {
-    const kind = (TOOL_KIND as Record<string, 'read' | 'write' | 'command'>)[name] || 'command'
-    if (kind === 'read') return true
-    const mode = session.mode ?? 'approval-required'
-    if (mode === 'sandbox') return isolatedTools.some(tool => tool.function.name === name)
-    if (mode === 'full-access' || name === 'project_inspect') return true
-    if (kind === 'write' && (mode === 'auto' || mode === 'auto-accept-edits')) return true
+  async function approveTool(session: DirectSession, name: string, args: ToolArguments): Promise<boolean> {
+    const decision = toolPolicy(name, session.mode, session.sandboxOnly)
+    if (decision !== 'ask') return decision === 'allow'
+    const target = name === 'web_search' ? t('Recherche web') : usesSandbox(name, Boolean(session.sandboxOnly)) ? 'Sandbox' : t('Machine')
     const allow = t('Autoriser')
     const answer = await window.showWarningMessage(
       t('PluginDeep veut exécuter un outil'),
-      { modal: true, detail: summarizeTool(name, args) },
+      { modal: true, detail: target + ' · ' + summarizeTool(name, args) },
       allow, t('Refuser')
     )
     return answer === allow
@@ -905,9 +911,8 @@ export function activate(context: vscode.ExtensionContext): void {
     try {
       const root = currentFolder()
       const profile = profileForModel(session.model)
-      const isolated = session.mode === 'sandbox'
+      const isolated = Boolean(session.sandboxOnly)
       if (session.sandbox && session.sandbox.root !== root) resetSandbox()
-      const box = isolated && root ? session.sandbox ??= new Sandbox(root) : undefined
       const checks = new ValidationCycle()
       const autoCheck = !isolated && workspace.getConfiguration('pluginDeep').get('validation.afterEdits', true)
       let progress = new ToolProgress(profile)
@@ -924,20 +929,24 @@ export function activate(context: vscode.ExtensionContext): void {
       await maybeCompact(session)
       const native = root && !isolated ? await getShellContext() : undefined
       const hasSkillTool = profile === 'dsh' && skills.some(skill => !skill.manual)
-      const localDefs = isolated ? (box ? isolatedTools : []) : [
-        ...(root ? FILE_TOOLS : []), ...(native?.command ? [native.command] : []),
-        ...(root ? validationTools : []), ...(hasSkillTool ? [skillTool] : [])
+      const localDefs = isolated ? (root ? isolatedTools : []) : [
+        ...(root ? [...FILE_TOOLS, ...validationTools] : []),
+        ...(workspace.getConfiguration('pluginDeep').get('webSearch.enabled', true) ? [webSearchTool] : []),
+        ...(native?.command ? [native.command] : []), ...(hasSkillTool ? [skillTool] : [])
       ]
       const prepareTools = async (request: string) => {
         const overview = Boolean(root && isProjectOverview(profile, request))
         const entries = overview || isolated ? new Map<string, McpToolEntry>() : (await ensureMcpTools(root, profile)).entries
         const mcp = mcpTurn({ entries }, request)
-        const guidance = overview
-          ? 'For this read-only overview, use list_files once, then inspect relevant files with read_file or search. Explain the structure and responsibilities in chat. Stop when you have enough evidence.'
-          : native?.guidance ?? ''
-        const system = await agentSystemPrompt(root, isolated
-          ? 'SANDBOX: only an in-memory text snapshot at /project. Use relative paths, virtual Bash and sandbox_js for tests. No native tools, package manager, MCP or network. Review sandbox_diff. Explain that edits are virtual.'
-          : guidance, isolated ? [] : skills, profile)
+        const guidance = []
+        if (overview) guidance.push('For this read-only overview, use list_files once, then inspect relevant files with read_file or search. Explain the structure and responsibilities in chat. Stop when you have enough evidence.')
+        if (isolated) {
+          guidance.push('All tools use a virtual snapshot at /project. Use relative paths. Explain that edits are virtual.')
+        } else if (root && !overview) {
+          guidance.push('Use run_command (virtual Bash) and sandbox_js for experiments on a shared snapshot. Use file tools for current project files and actual edits. Virtual changes stay in memory. Use project_check for real project checks.')
+          if (native?.guidance) guidance.push(native.guidance)
+        }
+        const system = await agentSystemPrompt(root, guidance.join('\n'), isolated ? [] : skills, profile)
         return { defs: overview ? inspectionDefinitions(localDefs) : localDefs, entries, mcp, system }
       }
       let request = pausedPrompt ? pausedPrompt + '\n' + text : text
@@ -1085,8 +1094,8 @@ export function activate(context: vscode.ExtensionContext): void {
         let capture: ImageAttachment | undefined
         for (let i = 0; i < calls.length; i++) {
           const call = calls[i]
-          const parsed = JSON.parse(call.arguments || '{}') as ToolArguments
-          const args: ToolArguments = call.name === 'run_command' && native && parsed
+          const parsed = normalizeArgs(call.name, JSON.parse(call.arguments || '{}'))
+          const args: ToolArguments = call.name === 'run_host_command' && native
             ? commandArgs(parsed, native) : parsed
           const ordinal = stepOrdinal++
           const step: ToolActivity = {
@@ -1122,13 +1131,25 @@ export function activate(context: vscode.ExtensionContext): void {
           } else {
             const remote = turn.entries.get(call.name)
             if (isolated || validationNames.has(call.name)) {
-              if (!root || (isolated && !box)) throw new Error('Workspace unavailable')
+              if (!root) throw new Error('Workspace unavailable')
+              const box = usesSandbox(call.name, isolated) ? session.sandbox ??= new Sandbox(root) : undefined
               const report = await validate(call.name, args, root, abortController.signal, box)
               content = report.output
               if (report.failed) status = 'failed'
               if (report.screenshot) {
                 extra.screenshot = report.screenshot
                 if (modelSupportsImages(model)) capture = { data: report.screenshot, mimeType: 'image/jpeg' }
+              }
+            } else if (call.name === 'web_search') {
+              const result = await searchWeb(args.query, abortController.signal)
+              if (result.error) {
+                status = abortController.signal.aborted ? 'interrupted' : 'failed'
+                content = t(result.error)
+              } else if (result.sources.length) {
+                extra.sources = result.sources
+                content = JSON.stringify({ sources: result.sources })
+              } else {
+                content = t('Aucun résultat pour cette recherche web.')
               }
             } else if (call.name === 'tool_search') {
               content = turn.mcp.search(args?.query)
@@ -1141,7 +1162,7 @@ export function activate(context: vscode.ExtensionContext): void {
             } else {
               content = root ? await executeTool(call.name, args, root, abortController.signal, skills) : 'Erreur : aucun workspace ouvert.'
             }
-            if (call.name === 'run_command') {
+            if (call.name === 'run_command' || call.name === 'run_host_command') {
               const match = content.match(/^\[code (\S+)\]/)
               if (match && /^\d+$/.test(match[1])) extra.exitCode = Number(match[1])
               extra.output = content.replace(/^\[code [^\]]*\]\n?/, '')
@@ -1281,14 +1302,21 @@ export function activate(context: vscode.ExtensionContext): void {
         if (!data.text || typeof data.text !== 'object' || Array.isArray(data.text)) return
         return setDirectModel(data.text as { model?: string; effort?: string })
       }
-      case 'mode': {
+      case 'mode':
+      case 'sandboxOnly': {
         const session = directSession
-        const mode = permissionMode(data.text)
-        if (!session?.model || session.busy || !mode) return
-        if (session.mode !== mode) resetSandbox()
-        if (mode === 'sandbox') void closeAllMcp()
-        session.mode = mode
-        const write = settingsWrite.then(() => savePluginSettings({ permissionMode: mode }))
+        if (!session?.model || session.busy) return
+        if (data.type === 'mode') {
+          const mode = permissionMode(data.text)
+          if (!mode) return
+          session.mode = mode
+        } else {
+          if (typeof data.text !== 'boolean') return
+          session.sandboxOnly = data.text
+          if (session.sandboxOnly) void closeAllMcp()
+        }
+        const prefs = { permissionMode: session.mode, sandboxOnly: Boolean(session.sandboxOnly) }
+        const write = settingsWrite.then(() => savePluginSettings(prefs))
         settingsWrite = write
         const saved = await write
         if (session !== directSession || write !== settingsWrite) return
@@ -1362,7 +1390,7 @@ export function activate(context: vscode.ExtensionContext): void {
         const showSkills = (await desktopSettings()).client.showSkillsInSlashMenu !== false
         const profile = profileForModel(session.model)
         const skills = showSkills ? (await sessionSkills(session, root, profile)).filter(skill => skill.userInvocable) : []
-        const catalog = session.mode === 'sandbox' ? { entries: new Map(), failed: [] } : await ensureMcpTools(root, profile)
+        const catalog = session.sandboxOnly ? { entries: new Map(), failed: [] } : await ensureMcpTools(root, profile)
         const hint = catalog.failed.length ? 'MCP indisponible · ' + catalog.failed.join(', ') : undefined
         return post({ request: data.request, catalog: { skills, commands: [], tools: [...catalog.entries.keys()] }, hint, editor: [] })
       }

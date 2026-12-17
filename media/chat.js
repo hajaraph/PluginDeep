@@ -11,11 +11,9 @@ const rows = new Map()
 const runs = new Map()
 const recaps = new Map()
 const modes = {
-  sandbox: ['Sandbox', 'Sandbox en mémoire', 'Bash virtuel et JavaScript isolé. Les changements disparaissent en quittant ce mode ou le fil.'],
-  'approval-required': ['Demander', 'Demander une approbation', 'Vous validez les actions qui nécessitent une autorisation.'],
-  auto: ['Auto', 'Approuver pour moi', 'Le fournisseur évalue les actions et vous consulte en cas de doute.'],
-  'auto-accept-edits': ['Modifs auto', 'Accepter les modifications', 'Les fichiers du projet peuvent être modifiés sans confirmation.'],
-  'full-access': ['Accès complet', 'Accès complet', 'Commandes, fichiers et réseau sans approbation.']
+  'approval-required': ['Demander', 'Demander une approbation', 'Confirmer les commandes, les modifications et les accès réseau.'],
+  auto: ['Auto', 'Auto', 'Autoriser la sandbox et les modifications. Confirmer les commandes locales, les recherches web et les appels MCP.'],
+  'full-access': ['Accès complet', 'Accès complet', 'Autoriser les commandes, les modifications et le réseau sans confirmation.']
 }
 const post = (type, text) => vscode.postMessage({ type, text })
 let state = {}, connection = 'connecting', attachment, issue, account, directUser, explanation = false
@@ -32,7 +30,7 @@ function localize({ locale, translations: copy }) {
     for (const name of ['title', 'placeholder', 'aria-placeholder', 'aria-label']) {
       if (el.hasAttribute(name)) el.setAttribute(name, t(el.getAttribute(name)))
     }
-    if (!el.matches('#welcome button, h1, #earlier, #edit-queued span, #tool-state span')) continue
+    if (!el.matches('#welcome button, h1, #earlier, #edit-queued span, #tool-state span, #sandbox-lock')) continue
     for (const node of el.childNodes) {
       if (node.nodeType === Node.TEXT_NODE && node.data.trim()) node.data = t(node.data.trim())
     }
@@ -258,7 +256,13 @@ function update() {
   renderContext(state.context)
   const mode = modes[state.mode] || modes['approval-required']
   $('#mode span').textContent = t(mode[0])
-  $('#mode').dataset.mode = state.mode
+  const id = state.mode || 'approval-required'
+  if ($('#mode').dataset.mode !== id) {
+    $('#mode').dataset.mode = id
+    $('#mode svg:first-child')?.remove()
+    $('#mode').prepend(stepIcon(id))
+  }
+  $('#sandbox-lock').hidden = !state.sandboxOnly
   $('#mode').dataset.tip = t('Modifier les autorisations')
   $('#mode').setAttribute('aria-label', $('#mode').dataset.tip + ' · ' + t(mode[1]))
   $('#welcome').hidden = rows.size > 0 || Boolean(busy)
@@ -660,6 +664,9 @@ const stepStatus = {
 
 const clockPath = 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2'
 const stepIcons = {
+  'approval-required': 'M7 12V6a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-6a1.5 1.5 0 0 1 3 0v7-4a1.5 1.5 0 0 1 3 0v7a7 7 0 0 1-12.5 4.3L3 14a1.6 1.6 0 0 1 2.5-2L7 13.5Z',
+  auto: 'M12 2l8 3v6q0 7-8 11-8-4-8-11V5zM8.5 12l2.5 2.5 4.5-5',
+  'full-access': 'M12 2l8 3v6q0 7-8 11-8-4-8-11V5zM12 8v5m0 3h.01',
   clock: clockPath,
   system_notice: clockPath,
   steer: 'M3 6v6h17m-4-4 4 4-4 4',
@@ -702,6 +709,32 @@ function showRead(pre, path, output) {
   pre.textContent = output.startsWith(path + '\n') ? output : path + '\n\n' + output
 }
 
+function showWebSources(pre, sources) {
+  pre.className = 'web-sources'
+  pre.replaceChildren()
+  for (const source of sources) {
+    let url
+    try { url = new URL(source.url) } catch { continue }
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) continue
+    const link = document.createElement('a')
+    link.href = url.href
+    link.title = url.href
+    const domain = document.createElement('small')
+    domain.textContent = url.hostname
+    link.append(domain, source.title)
+    link.onclick = event => {
+      event.preventDefault()
+      post('link', url.href)
+    }
+    pre.append(link)
+    if (source.excerpt) {
+      const excerpt = document.createElement('span')
+      excerpt.textContent = source.excerpt
+      pre.append(excerpt)
+    }
+  }
+}
+
 function showThink(pre, { status, detail }, previous) {
   pre.className = 'think-output'
   if (!detail?.trim()) {
@@ -734,6 +767,8 @@ function renderStep(row, animate, previousStep) {
     caption.textContent = [
       'Think', effortLabel(effort), tokens ? tokens + ' ' + t('jetons') : '', elapsed >= 1000 && duration(elapsed)
     ].filter(Boolean).join(' · ')
+  } else if (row.step.type === 'web_search') {
+    caption.textContent = [t(label), detail].filter(Boolean).join(' · ')
   } else if (path) {
     const file = document.createElement('button')
     file.className = 'file-link'
@@ -815,6 +850,7 @@ function renderStep(row, animate, previousStep) {
     Number.isInteger(exitCode) && t('Code de sortie') + ': ' + exitCode,
     output && t('Sortie') + ':\n' + output].filter(Boolean).join('\n\n')
   if (thinking) showThink(pre, row.step, previousStep?.detail)
+  else if (row.step.sources?.length) showWebSources(pre, row.step.sources)
   else if (readOutput != null) showRead(pre, path, readOutput)
   else if (!pre.classList.contains('read-output')) pre.textContent = extra || t(stepStatus[status] || 'En attente')
   if (row.step.screenshot) {
@@ -878,7 +914,7 @@ function activityRow(step, animate) {
     run.list.insertBefore(row, next || null)
     run.steps.set(id, row)
   }
-  if (row.step && ['type', 'toolIcon', 'status', 'label', 'detail', 'effort', 'tokens', 'elapsed', 'command', 'toolInput', 'cwd', 'exitCode', 'readOutput', 'output', 'screenshot', 'deferredRead', 'runId'].every(key => row.step[key] === step[key])) return
+  if (row.step && ['type', 'toolIcon', 'status', 'label', 'detail', 'effort', 'tokens', 'elapsed', 'command', 'toolInput', 'cwd', 'exitCode', 'readOutput', 'output', 'screenshot', 'sources', 'deferredRead', 'runId'].every(key => row.step[key] === step[key])) return
   const previous = row.step
   const live = animate && state.running && runId === state.runId && row === run.list.lastElementChild
   const slide = live && !previous && row.previousElementSibling && toggle.getAttribute('aria-expanded') === 'false'
@@ -1071,6 +1107,9 @@ function refreshActivity() {
 }
 
 const picker = $('#picker')
+new ResizeObserver(([entry]) => {
+  picker.style.setProperty('--toolbar-height', entry.contentRect.height + 'px')
+}).observe($('.tools'))
 const historyPanel = $('#history')
 const accountMenu = $('#account-menu')
 
@@ -1198,7 +1237,10 @@ function renderMenu(title, items, empty = t('Aucun résultat')) {
   items.forEach(({ label, detail, cost, note, checked, run, mode }, i) => {
     const button = document.createElement('button')
     button.id = 'choice-' + i
-    if (mode) button.dataset.mode = mode
+    if (mode) {
+      button.dataset.mode = mode
+      button.append(stepIcon(mode))
+    }
     button.tabIndex = -1
     button.setAttribute('role', 'option')
     if (checked !== undefined) button.setAttribute('aria-selected', String(checked))
@@ -1352,17 +1394,22 @@ function thinkingMenu() {
 }
 
 function modeMenu() {
-  renderMenu(t('Autorisations pour tous les projets'), state.modes.map(id => ({
+  renderMenu(t('Comment approuver les actions ?'), state.modes.map(id => ({
     mode: id, label: t(modes[id][1]), detail: t(modes[id][2]), checked: state.mode === id, run: () => post('mode', id)
   })))
 }
 
 function toolsMenu() {
-  renderMenu(t('Ajouter au message'), [
+  renderMenu(t('Outils et pièces jointes'), [
     { label: t('Mentionner un fichier ou dossier'), note: '@', run: () => insert('@', null, true) },
     { label: t('Joindre la sélection'), run: () => post('attach') },
     { label: t('Skills et commandes'), note: '/', run: () => insert('/', null, true) },
-    { label: t('Outils MCP'), note: '/mcp', run: () => insert('/mcp', null, true) },
+    ...(!state.sandboxOnly ? [{ label: t('Outils MCP'), note: '/mcp', run: () => insert('/mcp', null, true) }] : []),
+    ...(!$('#mode').disabled ? [{
+      label: t('Sandbox uniquement'), checked: Boolean(state.sandboxOnly),
+      detail: t('Limiter tous les outils à la copie en mémoire.'),
+      run: () => post('sandboxOnly', !state.sandboxOnly)
+    }] : []),
     { label: queueToggleLabel(), run: toggleQueueing }
   ])
 }

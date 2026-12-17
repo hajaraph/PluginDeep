@@ -5,7 +5,7 @@ const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { Sandbox } = require('../../src/validation/sandbox.ts')
 const { inspectProject, ValidationCycle } = require('../../src/validation/project.ts')
-const { validate, isolatedTools } = require('../../src/validation/tools.ts')
+const { validate, isolatedTools, toolPolicy, usesSandbox, validationTools } = require('../../src/validation/tools.ts')
 const { checkModel } = require('../../src/validation/model-check.ts')
 
 async function fixture(t) {
@@ -19,6 +19,26 @@ async function fixture(t) {
   const run = (name, args = {}) => validate(name, args, root, signal, box)
   return { root, box, run, signal }
 }
+
+test('les trois niveaux partagent le terminal virtuel et contrôlent les outils réels', () => {
+  for (const mode of ['approval-required', 'auto', 'full-access']) {
+    for (const name of ['read_file', 'search', 'sandbox_diff', 'project_inspect']) {
+      assert.equal(toolPolicy(name, mode), 'allow')
+    }
+    for (const name of ['run_command', 'sandbox_js', 'write_file', 'edit_file']) {
+      assert.equal(toolPolicy(name, mode), mode === 'approval-required' ? 'ask' : 'allow')
+    }
+    for (const name of ['run_host_command', 'project_check', 'browser_test', 'web_search', 'mcp__demo__run']) {
+      assert.equal(toolPolicy(name, mode), mode === 'full-access' ? 'allow' : 'ask')
+      assert.equal(toolPolicy(name, mode, true), 'deny')
+      assert.equal(usesSandbox(name, false), false)
+    }
+  }
+  assert.equal(usesSandbox('run_command', false), true)
+  assert.equal(usesSandbox('write_file', true), true)
+  assert.equal(usesSandbox('write_file', false), false)
+  assert.ok(validationTools.some(tool => tool.function.name === 'run_command'))
+})
 
 test('sandbox : les outils partagent la copie virtuelle sans modifier le projet', async t => {
   const { root, run } = await fixture(t)

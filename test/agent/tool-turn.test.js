@@ -11,11 +11,13 @@ test('DSH réserve la lecture seule aux présentations de projet en français ou
   assert.equal(isProjectOverview('dsh', 'modifie la structure dans @src'), false)
   assert.equal(isProjectOverview('dsh', 'Explain this project’s architecture and implementation'), true)
   assert.equal(isProjectOverview('pi', overview), false)
-  for (const request of [' et corrige les erreurs', ' et crée un fichier', ' via MCP', ' et lance les tests', ' avec PowerShell', ' and save a report']) {
+  for (const request of [' et corrige les erreurs', ' et crée un fichier', ' via MCP', ' et lance les tests',
+    ' avec PowerShell', ' avec Bash', ' dans la sandbox', ' via run_host_command',
+    ' et compare sur le web', ' avec une recherche en ligne', ' using web_search', ' and save a report']) {
     assert.equal(isProjectOverview('dsh', overview + request), false, request)
   }
   const allowed = ['list_files', 'search', 'read_file', 'skill']
-  const names = [...allowed, 'run_command', 'edit_file', 'write_file', 'tool_search', 'remote']
+  const names = [...allowed, 'run_command', 'run_host_command', 'web_search', 'edit_file', 'write_file', 'tool_search', 'remote']
   const defs = names.map(name => ({ function: { name } }))
   assert.deepEqual(inspectionDefinitions(defs).map(def => def.function.name), allowed)
 })

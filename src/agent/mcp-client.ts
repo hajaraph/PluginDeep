@@ -158,7 +158,8 @@ class McpClient {
     this.callTimeout = def.timeout || callTimeoutMs
   }
 
-  async start() {
+  async start(signal?: AbortSignal) {
+    signal?.throwIfAborted()
     const { Client }: { Client: typeof McpSdkClient } = require('@modelcontextprotocol/sdk/client/index.js')
     const { command, args, env, cwd, url, headers } = this.def
     let transport: Parameters<McpSdkClient['connect']>[0]
@@ -172,7 +173,7 @@ class McpClient {
       })
     }
     this.client = new Client({ name: 'plugin-deep', version: require('../../package.json').version })
-    await this.client.connect(transport, { timeout: this.timeout })
+    await this.client.connect(transport, { timeout: this.timeout, signal })
     const capabilities = this.client.getServerCapabilities()
     this.resources = Boolean(capabilities?.resources)
     if (!capabilities?.tools) return []
@@ -180,7 +181,7 @@ class McpClient {
     const seen = new Set()
     let cursor
     do {
-      const page = await this.client.listTools(cursor ? { cursor } : {}, { timeout: this.timeout })
+      const page = await this.client.listTools(cursor ? { cursor } : {}, { timeout: this.timeout, signal })
       tools.push(...page.tools)
       cursor = page.nextCursor
       if (cursor && seen.has(cursor)) throw new Error('Curseur MCP répété')

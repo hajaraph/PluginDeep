@@ -45,8 +45,8 @@ async function javascript(args) {
 }
 
 async function run(name, args) {
-  if (name === 'run_command' || name === 'sandbox_command') {
-    const command = args.command ?? args.cmd
+  if (name === 'run_command') {
+    const command = args.command
     if (typeof command !== 'string' || !command.trim() || command.length > 16000) throw Error('Invalid command')
     if (args.shell && !['auto', 'bash', 'sh'].includes(args.shell)) throw Error('Sandbox supports virtual Bash only')
     const result = await bash.exec(command, { cwd: '/project' })

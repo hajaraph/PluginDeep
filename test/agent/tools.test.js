@@ -93,9 +93,9 @@ test('list_files et search acceptent la racine et respectent les sous-dossiers',
   assert.equal(await executeTool('search', { path: 'src', query: 'answer' }, root), 'src/index.js:1: export const answer = 42')
 })
 
-test('run_command exécute et rapporte le code de sortie', async t => {
+test('run_host_command exécute et rapporte le code de sortie', async t => {
   const root = await fixture(t)
-  const out = await executeTool('run_command', { command: 'node --version' }, root)
+  const out = await executeTool('run_host_command', { command: 'node --version' }, root)
   assert.match(out, /\[code 0\]/)
   assert.match(out, /v\d+\.\d+/)
 })
@@ -109,7 +109,7 @@ test('les descriptions orientent vers le bon outil pour chaque tâche', async ()
   assert.match(byName.write_file, /edit_file for targeted changes/)
   assert.match(byName.list_files, /name or glob/)
   assert.match(byName.search, /file contents/)
-  assert.match(byName.run_command, /default shell/)
+  assert.match(byName.run_host_command, /default shell/)
   assert.doesNotMatch(guidance, /Tool selection rules|read_file|write_file|edit_file/)
   assert.match(guidance, /Available shells/)
 })
@@ -152,24 +152,24 @@ test('un outil inconnu liste les outils disponibles', async t => {
   assert.match(out, /Outil inconnu : read\. Outils disponibles : read_file/)
 })
 
-test('run_command accepte plusieurs shells et signale un shell inconnu', async t => {
+test('run_host_command accepte plusieurs shells et signale un shell inconnu', async t => {
   const root = await fixture(t)
   if (process.platform === 'win32') {
-    assert.match(await executeTool('run_command', { command: 'Write-Output "Présentation — française"', shell: 'powershell' }, root), /Présentation — française/)
-    assert.match(await executeTool('run_command', { command: 'echo cmd-ok', shell: 'cmd' }, root), /cmd-ok/)
-    assert.match(await executeTool('run_command', { command: 'echo alias-ok', shell: 'cmd.exe' }, root), /alias-ok/)
+    assert.match(await executeTool('run_host_command', { command: 'Write-Output "Présentation — française"', shell: 'powershell' }, root), /Présentation — française/)
+    assert.match(await executeTool('run_host_command', { command: 'echo cmd-ok', shell: 'cmd' }, root), /cmd-ok/)
+    assert.match(await executeTool('run_host_command', { command: 'echo alias-ok', shell: 'cmd.exe' }, root), /alias-ok/)
   } else {
-    assert.match(await executeTool('run_command', { command: 'echo sh-ok', shell: 'sh' }, root), /sh-ok/)
+    assert.match(await executeTool('run_host_command', { command: 'echo sh-ok', shell: 'sh' }, root), /sh-ok/)
   }
   const context = await getShellContext()
   assert.equal(await getShellContext(), context)
-  const out = await executeTool('run_command', { command: 'node --version', shell: 'auto' }, root)
+  const out = await executeTool('run_host_command', { command: 'node --version', shell: 'auto' }, root)
   assert.ok(out.startsWith(`[code 0] [${context.shell}]`))
   for (const shell of ['nope', 'constructor', '__proto__', 2]) {
-    assert.match(await executeTool('run_command', { shell, command: 'echo x' }, root), /shell inconnu.*auto/)
+    assert.match(await executeTool('run_host_command', { shell, command: 'echo x' }, root), /shell inconnu.*auto/)
   }
   if (process.platform !== 'win32') {
-    assert.match(await executeTool('run_command', { command: 'echo x', shell: 'cmd' }, root), /indisponible/)
+    assert.match(await executeTool('run_host_command', { command: 'echo x', shell: 'cmd' }, root), /indisponible/)
   }
 })
 
@@ -195,7 +195,7 @@ test('auto choisit un shell Unix disponible avant une recherche Windows sans mod
   assert.equal(commandArgs({ command }, mac).shell, 'zsh')
 })
 
-test('run_command expose uniquement les shells installés et la syntaxe de l’hôte', async () => {
+test('run_host_command expose uniquement les shells installés et la syntaxe de l’hôte', async () => {
   const systems = [
     ['win32', 'Windows', ['powershell', 'pwsh', 'cmd'], 'powershell', /\$env:CI.*npm\.cmd test/],
     ['win32', 'Windows', ['pwsh', 'cmd'], 'pwsh', /PowerShell/],
@@ -221,7 +221,7 @@ test('run_command expose uniquement les shells installés et la syntaxe de l’h
   }
 })
 
-test('la détection ignore les chemins relatifs et le lanceur WSL et masque run_command sans shell', async () => {
+test('la détection ignore les chemins relatifs et le lanceur WSL et masque run_host_command sans shell', async () => {
   const tools = await detectTools('win32', { PATH: '.;bin;C:\\Windows\\System32' }, file => {
     assert.match(file, /^[A-Z]:\\/)
     return file.toLowerCase().endsWith('\\bash.exe')
@@ -242,21 +242,21 @@ test('les shells locaux conservent les guillemets et les variables de la command
       fish: 'env PLUGIN_TEST=ok '
     }[shell] || 'PLUGIN_TEST=ok '
     const command = prefix + 'node -p "process.env.PLUGIN_TEST"'
-    const out = await executeTool('run_command', { shell, command }, root)
+    const out = await executeTool('run_host_command', { shell, command }, root)
     assert.equal(out, `[code 0] [${shell}]\nok`)
   }
 })
 
-test('run_command distingue une annulation d’un délai dépassé', async t => {
+test('run_host_command distingue une annulation d’un délai dépassé', async t => {
   const root = await fixture(t)
   const controller = new AbortController()
   controller.abort()
-  const out = await executeTool('run_command', { command: 'echo unexpected' }, root, controller.signal)
+  const out = await executeTool('run_host_command', { command: 'echo unexpected' }, root, controller.signal)
   assert.match(out, /ABORTED/)
   assert.doesNotMatch(out, /délai dépassé|unexpected/)
   const active = new AbortController()
   const command = process.platform === 'win32' ? 'Start-Sleep -Seconds 2' : 'exec sleep 2'
-  const running = executeTool('run_command', { command }, root, active.signal)
+  const running = executeTool('run_host_command', { command }, root, active.signal)
   setTimeout(() => active.abort(), 30)
   assert.match(await running, /ABORTED/)
 })

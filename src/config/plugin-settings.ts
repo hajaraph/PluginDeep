@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-export const DIRECT_MODES = ['approval-required', 'sandbox', 'auto', 'auto-accept-edits', 'full-access'] as const
+export const DIRECT_MODES = ['approval-required', 'auto', 'full-access'] as const
 export type DirectMode = typeof DIRECT_MODES[number]
 
 export function permissionMode(value: unknown): DirectMode | undefined {
@@ -26,9 +26,13 @@ async function loadPluginSettings(file: string = pluginSettingsFile()): Promise<
   }
 }
 
-export async function loadPermissionMode(file?: string): Promise<DirectMode> {
+export async function loadPermissions(file?: string) {
   const settings = await loadPluginSettings(file)
-  return permissionMode(settings.permissionMode) ?? 'approval-required'
+  const saved = settings.permissionMode
+  return {
+    mode: permissionMode(saved === 'auto-accept-edits' ? 'auto' : saved) ?? 'approval-required',
+    sandboxOnly: saved === 'sandbox' || settings.sandboxOnly === true
+  }
 }
 
 async function savePluginSettings(patch: Record<string, unknown>, file: string = pluginSettingsFile()): Promise<Record<string, unknown> | null> {

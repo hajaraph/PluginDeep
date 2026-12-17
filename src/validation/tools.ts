@@ -1,4 +1,6 @@
 import { fileTools, tool } from '../agent/tool-schema.ts'
+import { TOOL_KIND } from '../agent/tools.ts'
+import type { DirectMode } from '../config/plugin-settings.ts'
 import { inspectProject, type Report } from './project.ts'
 import { checkProject } from './process.ts'
 import { browserTest } from './browser.ts'
@@ -8,19 +10,32 @@ const string = { type: 'string' }
 const js = tool('sandbox_js', 'Test plain JavaScript in isolated QuickJS without Node, DOM or network. Optional relative JS files run first. Use assert(condition, message) and console.log().', {
   code: string, files: { type: 'array', items: string, maxItems: 16 }
 }, ['code'])
-const command = { command: string }
-export const isolatedTools = [
-  ...fileTools(true),
-  tool('run_command', 'Run virtual Bash in /project. Supports grep, ls, find, sed, awk and pipes. No host commands, npm, network or PowerShell.', command, ['command']),
+const sandboxTools = [
+  tool('run_command', 'Default terminal: virtual Bash in /project, shared across calls. Supports grep, ls, find, sed, awk and pipes. No host commands, npm, network or PowerShell. Edits stay virtual.', { command: string }, ['command']),
   js, tool('sandbox_diff', 'Review changes against the initial in-memory snapshot.')
 ]
+export const isolatedTools = [...fileTools(true), ...sandboxTools]
+const virtualNames = new Set(sandboxTools.map(t => t.function.name))
+const isolatedNames = new Set(isolatedTools.map(t => t.function.name))
+
+export function toolPolicy(name: string, mode: DirectMode = 'approval-required', sandboxOnly = false) {
+  if (sandboxOnly && !isolatedNames.has(name)) return 'deny'
+  const kind = TOOL_KIND[name as keyof typeof TOOL_KIND]
+  if (kind === 'read' || name === 'project_inspect' || name === 'sandbox_diff') return 'allow'
+  if (mode === 'full-access' || (mode === 'auto' && (kind === 'write' || virtualNames.has(name)))) return 'allow'
+  return 'ask'
+}
+
+export function usesSandbox(name: string, sandboxOnly: boolean) {
+  return (sandboxOnly ? isolatedNames : virtualNames).has(name)
+}
+
 export const validationTools = [
+  ...sandboxTools,
   tool('project_inspect', 'Identify technologies, packages, supported checks and local development scripts.'),
   tool('project_check', 'Run a detected check in the real project. Use auto for type checking and tests. Read failures, fix the cause, and verify again.', {
     check: { ...string, description: 'auto or a check from project_inspect' }
   }),
-  tool('sandbox_command', 'Run virtual Bash on a disposable in-memory copy. No host programs or network. Changes are discarded.', command, ['command']),
-  js,
   tool('browser_test', 'Start a temporary local static or development server, run Playwright Chromium actions, return page text, console errors and a screenshot, then stop. Use a local path only.', {
     server: { type: 'string', enum: ['static', 'dev', 'start', 'preview'] },
     path: { ...string, description: 'Local path starting with /, defaults to /' },
@@ -39,9 +54,7 @@ export async function validate(name: string, args: Record<string, unknown>, root
     if (name === 'project_inspect') return { output: JSON.stringify((await inspectProject(root)).report) }
     if (name === 'project_check') return await checkProject(root, String(args.check ?? 'auto'), signal)
     if (name === 'browser_test') return await browserTest(root, args, signal)
-    if (name !== 'sandbox_command' && name !== 'sandbox_js') throw Error('Invalid tool')
-    const copy = new Sandbox(root)
-    try { return await copy.execute(name, args, signal) } finally { copy.dispose() }
+    throw Error('Unavailable tool or missing sandbox')
   } catch (error) {
     return { failed: true, output: error instanceof Error ? error.message : 'Validation failed' }
   }

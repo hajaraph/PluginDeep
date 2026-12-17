@@ -12,11 +12,12 @@ export function isProjectOverview(profile: Profile, text: string): boolean {
   const question = /\b(analyse[rz]?|analysis|analyze|explique[rz]?|explain|decris|describe|presente|resume|summari[sz]e|overview|comment|how|quel(?:le)?s?|what|details?)\b/.test(request)
   const shortRequest = structure && target && /^(?:(?:le|la|les|the)\s+)?(?:architecture|structures?|arborescence|directory tree|folder (?:structure|layout))\b/.test(request.trimStart())
   if (!shortRequest && !(question && (target || structure))) return false
-  const external = /(?:^|\s)[/$]\w|\b(mcp|shell|powershell|terminal|git|commandes?|commands?|tests?|build|run|execute|lance|compile|install\w*)\b/
+  const external = /(?:^|\s)[/$]\w|\b(mcp|s[ae]ndbox|bash|shell|powershell|terminal|git|commandes?|commands?|tests?|build|run|run_(?:host_)?command|execute|lance|compile|install\w*)\b/
+  const web = /\b(web[_ ]search|internet|en ligne|online|sur le web|recherche web|search the web)\b/
   const editFr = /\b(cree|genere|ecri|redig|enregistr|ajout|modifi|chang|corrig|repar|amelior|optimis|supprim|appliqu|sauvegard|deplac|renomm|remplac|refactori|reorganis)\w*/
   const editEn = /\b(create|generate|write|save|export|add|modify|update|edit|fix|repair|implement|refactor|improve|optimi[sz]e|remove|delete|migrate|apply|move|rename|patch|rewrite|replace)\b/
   const deliverable = /\b(dans (un|le) fichier|fais(-moi| moi)? un (fichier|txt)|to a file|into a file|make a file)\b/
-  return ![external, editFr, editEn, deliverable].some(pattern => pattern.test(request))
+  return ![external, web, editFr, editEn, deliverable].some(pattern => pattern.test(request))
 }
 
 // DSH peut envoyer son protocole dans le texte, y compris en plusieurs fragments.
