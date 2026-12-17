@@ -201,14 +201,8 @@ function updateActivity() {
     thinking ? t('Réflexion en cours') : executing ? t('Exécution en cours') : streaming ? t('Réponse en cours') :
       phase[state.phase] || t('En attente de ') + (state.activeModel || 'DeepAI')
   const line = $('#phase')
-  const responding = Boolean(streaming && !state.pending && !compact && !thinking && !executing)
-  if (responding !== line.classList.contains('responding') || line.getAttribute('aria-label') !== status) {
-    line.classList.toggle('responding', responding)
-    line.setAttribute('aria-label', status)
-    if (responding) {
-      line.replaceChildren(...Array.from({ length: 5 }, () => document.createElement('i')))
-    } else line.textContent = status
-  }
+  line.classList.toggle('responding', Boolean(tracking && streaming && !thinking && !executing))
+  if (line.textContent !== status) line.textContent = status
 }
 
 function update() {

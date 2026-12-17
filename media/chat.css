@@ -258,9 +258,11 @@ details.progress[open] > summary::before { transform:rotate(90deg) }
   border-top-color:var(--accent); border-right-color:var(--accent); border-radius:50%
 }
 .progress.live li[data-status=waiting]::before { content:'Ⅱ'; color:var(--vscode-editorWarning-foreground) }
-.pulse { display:inline-flex; vertical-align:middle; gap:3px; margin:0 8px 2px 0; color:var(--accent) }
-.pulse::before,.pulse i,.pulse::after { content:''; width:4px; height:4px; display:block; border-radius:50%; background:currentColor }
-.pending .pulse { display:none }
+.working-wave { display:inline-flex; flex:none; align-items:center; gap:3px; color:var(--accent) }
+.working-wave i { width:3px; height:7px; border-radius:4px; background:currentColor; opacity:.65 }
+.working-wave i:nth-child(even) { height:10px }
+.working-wave i:nth-child(3) { height:14px }
+.pending .working-wave { display:none }
 @keyframes step-in { from { opacity:0; transform:translateY(8px) } }
 @keyframes step-label { from { opacity:0; transform:translateY(55%) } }
 @keyframes step-update { from { opacity:.65 } }
@@ -268,15 +270,15 @@ details.progress[open] > summary::before { transform:rotate(90deg) }
 @keyframes step-leave { to { opacity:0; transform:translateY(-100%) } }
 @keyframes step-icon { from { opacity:.25; transform:scale(.72) rotate(-12deg) } }
 @keyframes spin { to { transform:rotate(1turn) } }
-@keyframes pulse { 0%,100% { opacity:.4; transform:translateY(0) } 50% { opacity:1; transform:translateY(-50%) } }
+@keyframes response-wave { 0%,100% { transform:scaleY(.45); opacity:.42 } 50% { transform:scaleY(1.1); opacity:1 } }
 @keyframes working-shimmer { from { background-position:100% 0 } to { background-position:0 0 } }
 @keyframes reveal { from { opacity:0 } }
 @media(prefers-reduced-motion:no-preference) {
-  body:not(.vscode-reduce-motion) .pulse::before,
-  body:not(.vscode-reduce-motion) .pulse i,
-  body:not(.vscode-reduce-motion) .pulse::after { animation:pulse 1s var(--ease-in-out) infinite }
-  body:not(.vscode-reduce-motion) .pulse i { animation-delay:70ms }
-  body:not(.vscode-reduce-motion) .pulse::after { animation-delay:140ms }
+  body:not(.vscode-reduce-motion) .working-wave i { animation:response-wave .9s ease-in-out infinite }
+  body:not(.vscode-reduce-motion) .working-wave i:nth-child(2) { animation-delay:-.12s }
+  body:not(.vscode-reduce-motion) .working-wave i:nth-child(3) { animation-delay:-.24s }
+  body:not(.vscode-reduce-motion) .working-wave i:nth-child(4) { animation-delay:-.36s }
+  body:not(.vscode-reduce-motion) .working-wave i:nth-child(5) { animation-delay:-.48s }
   body:not(.vscode-reduce-motion) #activity > *,
   body:not(.vscode-reduce-motion) #messages > .assistant > .markdown > .enter { animation:step-in 180ms var(--ease-out) }
   body:not(.vscode-reduce-motion) #messages > .assistant.enter { animation:step-in 200ms var(--ease-out) 50ms backwards }
@@ -340,39 +342,24 @@ body > footer { padding:7px 10px 15px }
 #activity-toggle { width:100%; gap:8px; border-radius:7px; padding:9px 0 4px; color:inherit; background:transparent; cursor:default }
 #steps { padding-bottom:8px }
 #activity-toggle svg { cursor:pointer }
-#activity-toggle:disabled { opacity:1 }
+#activity-toggle:disabled { opacity:1; justify-content:flex-start }
 #activity-toggle:disabled svg { display:none }
 #activity-toggle[aria-expanded=true] svg { transform:rotate(180deg) }
-#activity-toggle .pulse { margin:0 2px 0 0 }
 #working { font-size:1.08em; font-weight:600; color:var(--vscode-foreground) }
 #step-count { margin-left:auto; font-variant-numeric:tabular-nums; flex:none }
 #step-count:empty { display:none }
 #activity.compacting #step-count { color:var(--accent) }
 #activity.compacting #activity-toggle[aria-expanded=false] ~ #steps { display:none }
-#activity.compacting #activity-toggle[aria-expanded=false] ~ #phase { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
 #activity.compacting #activity-toggle { padding-bottom:9px }
 #phase { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding:4px 0 2px; line-height:1.5 }
-#phase.responding { display:flex; align-items:center; gap:3px; height:25px; color:var(--accent) }
-#activity:has(#activity-toggle:disabled + #phase.responding) { display:flex; align-items:center; gap:9px }
-#activity-toggle:disabled:has(+ #phase.responding) { width:auto; padding:10px 0 }
-#activity-toggle:disabled:has(+ #phase.responding) .pulse { display:none }
-#activity-toggle:disabled + #phase.responding { order:-1; padding:0 }
-#phase.responding i { width:3px; height:7px; border-radius:4px; background:currentColor; opacity:.65 }
-#phase.responding i:nth-child(even) { height:10px }
-#phase.responding i:nth-child(3) { height:14px }
-@keyframes response-wave { 0%,100% { transform:scaleY(.45); opacity:.42 } 50% { transform:scaleY(1.1); opacity:1 } }
-@media (prefers-reduced-motion:no-preference) {
-  body:not(.vscode-reduce-motion) #phase.responding i { animation:response-wave .9s ease-in-out infinite }
-  body:not(.vscode-reduce-motion) #phase.responding i:nth-child(2) { animation-delay:-.12s }
-  body:not(.vscode-reduce-motion) #phase.responding i:nth-child(3) { animation-delay:-.24s }
-  body:not(.vscode-reduce-motion) #phase.responding i:nth-child(4) { animation-delay:-.36s }
-  body:not(.vscode-reduce-motion) #phase.responding i:nth-child(5) { animation-delay:-.48s }
-}
-#activity-toggle[aria-expanded=true] ~ #phase { margin-top:4px; padding-top:6px; border-top:1px solid var(--glass-edge) }
+#activity-toggle[aria-expanded=true] ~ #phase:not(.responding),
+#activity-toggle[aria-expanded=true] ~ #phase.responding + #tool-state { margin-top:4px; padding-top:6px; border-top:1px solid var(--glass-edge) }
 #tool-state { padding-bottom:3px }
 #tool-state span + span::before { content:' · '; color:var(--subtle) }
 #tool-state [aria-current=true] { color:var(--vscode-foreground) }
 #activity-toggle[aria-expanded=false] ~ #tool-state { display:none }
+#phase.responding,
+#activity.compacting #activity-toggle[aria-expanded=false] ~ #phase,
 body:not(.pending) #activity-toggle[aria-expanded=false]:enabled ~ #phase { position:absolute; width:1px; height:1px; padding:0; clip-path:inset(50%) }
 #steps ol { max-height:min(30vh,250px); overscroll-behavior:contain; margin:0; user-select:text }
 #steps li { --step-indent:25px }
