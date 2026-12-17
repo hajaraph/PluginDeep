@@ -1,7 +1,8 @@
 import { readFile, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { isAbsolute, join, relative } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { workspaceFiles, normalizeArgs } from '../agent/tools.ts'
+import { decodeText, imageType, MAX_IMAGE_BYTES, readContent } from '../agent/file-content.ts'
 import { projectFile, type Report } from './project.ts'
 
 export class Sandbox {
@@ -14,10 +15,14 @@ export class Sandbox {
   constructor(root: string) { this.root = root }
 
   private async create(signal: AbortSignal) {
-    const files: Record<string, string> = {}
+    const files: Record<string, string | Uint8Array> = {}
     let bytes = 0
     let count = 0
-    for (const path of await workspaceFiles(this.root, '.')) {
+    const paths = await workspaceFiles(this.root, '.')
+    const imagePath = /\.(?:png|jpe?g|webp|gif)$/i
+    // Garder le budget de la copie en priorité pour le code.
+    paths.sort((a, b) => Number(imagePath.test(a)) - Number(imagePath.test(b)))
+    for (const path of paths) {
       signal.throwIfAborted()
       if (this.disposed) throw new Error('Sandbox closed')
       if (/(^|\/)(\.|dist\/|build\/|coverage\/|vendor\/|target\/|secrets?\.|credentials\.)/i.test(path)) continue
@@ -25,10 +30,13 @@ export class Sandbox {
       const file = await projectFile(this.root, path)
       if (!file) continue
       const info = await stat(file).catch(() => undefined)
-      if (!info || info.size > 1024 * 1024 || bytes + info.size > 12 * 1024 * 1024) { this.omitted++; continue }
+      const limit = imagePath.test(path) ? MAX_IMAGE_BYTES : 1024 * 1024
+      if (!info || info.size > limit || bytes + info.size > 12 * 1024 * 1024) { this.omitted++; continue }
       const data = await readFile(file).catch(() => undefined)
-      if (!data || data.includes(0)) continue
-      files['/project/' + path] = data.toString('utf8').replace(/^\uFEFF/, '')
+      if (!data) continue
+      const content = imageType(data) ? data : decodeText(data)
+      if (content === undefined) continue
+      files['/project/' + path] = content
       bytes += data.length
       count++
     }
@@ -64,15 +72,27 @@ export class Sandbox {
           worker.off('exit', exit)
         }
         const exit = () => { cleanup(); reject(new Error('Sandbox stopped. Reset it to continue.')) }
-        const done = (result: Report) => {
+        const normalized = { ...normalizeArgs(name, args) }
+        // Une mention de fichier peut fournir le chemin du projet ouvert dans VS Code.
+        if (typeof normalized.path === 'string') {
+          const path = normalized.path.replaceAll('\\', '/')
+          if (path === '/project' || path.startsWith('/project/')) normalized.path = path.slice(9) || '.'
+          else if (isAbsolute(path)) normalized.path = relative(this.root, path).replaceAll('\\', '/') || '.'
+          else normalized.path = path
+        }
+        const done = (result: Report & { bytes?: Uint8Array }) => {
           cleanup()
+          if (result.bytes) {
+            try { result = readContent(String(normalized.path), Buffer.from(result.bytes), normalized) }
+            catch (error) { reject(error); return }
+          }
           if (this.omitted) result.output += '\nSkipped files due to snapshot limits: ' + this.omitted
           resolve(result)
         }
         signal.addEventListener('abort', abort, { once: true })
         worker.once('message', done)
         worker.once('exit', exit)
-        worker.postMessage({ name, args: normalizeArgs(name, args) })
+        worker.postMessage({ name, args: normalized })
       })
     } finally { this.busy = false }
   }

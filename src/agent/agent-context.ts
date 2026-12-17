@@ -20,7 +20,8 @@ export interface SkillEntry {
 }
 
 function profileForModel(model?: ModelIdentity): Profile {
-  return model?.harness === 'deepseek' || /^deepseek-v4\.1-flash(?:-fast)?(?:-\d{4})?$/.test(model?.id || '') ? 'dsh' : 'pi'
+  if (model?.harness === 'pi') return 'pi'
+  return model?.harness === 'deepseek' || model?.harness === 'dsh' || /^deepseek-v4\.1-flash(?:-fast)?(?:-\d{4})?$/i.test(model?.id || '') ? 'dsh' : 'pi'
 }
 
 function profileDir(profile: Profile): string {

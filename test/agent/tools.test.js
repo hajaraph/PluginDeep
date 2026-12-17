@@ -6,12 +6,56 @@ const { test } = require('node:test')
 const { commandArgs, detectTools, getShellContext } = require('../../src/agent/native-shell.ts')
 const { FILE_TOOLS } = require('../../src/agent/tool-schema.ts')
 const { executeTool, resolveInside, readableOutside } = require('../../src/agent/tools.ts')
+const { parseImage, readContent } = require('../../src/agent/file-content.ts')
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'plugindeep-tools-'))
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }))
   return root
 }
+
+test('une pièce jointe doit correspondre au type annoncé et à la limite de taille', () => {
+  for (const [mime, hex] of [['png', '89504e470d0a1a0a'], ['jpeg', 'ffd8ffe0'], ['gif', '474946383961'], ['webp', '524946460000000057454250']]) {
+    const data = Buffer.from(hex, 'hex').toString('base64')
+    assert.deepEqual(parseImage('data:image/' + mime + ';base64,' + data), { mimeType: 'image/' + mime, data })
+  }
+  assert.equal(parseImage('data:image/jpeg;base64,iVBORw0KGgo='), undefined)
+  assert.equal(parseImage('data:image/png;base64,AAAA'), undefined)
+  assert.equal(parseImage('data:image/png;base64,' + 'a'.repeat(14000000)), undefined)
+})
+
+test('read_file reprend une longue ligne sans répétition ni coupure Unicode', () => {
+  const line = 'a'.repeat(11991) + '📝' + 'b'.repeat(20000)
+  const data = Buffer.from(line + '\nsuite')
+  let content = ''
+  let column = 1
+  for (let i = 0; i < 4; i++) {
+    const { output } = readContent('a', data, { column })
+    const part = output.split('\n')[1].slice(3)
+    assert.doesNotMatch(part, /[\uD800-\uDBFF]$/)
+    content += part
+    const next = output.match(/offset=1, column=(\d+)/)
+    if (!next) {
+      assert.match(output, /2\| suite/)
+      break
+    }
+    assert.ok(Number(next[1]) > column)
+    column = Number(next[1])
+  }
+  assert.equal(content, line)
+})
+
+test('lecture, recherche et édition préservent les BOM et les remplacements littéraux', async t => {
+  const root = await fixture(t)
+  const path = 'test.txt'
+  for (const encode of [s => Buffer.from('\ufeff' + s), s => Buffer.from('\ufeff' + s, 'utf16le'), s => Buffer.from('\ufeff' + s, 'utf16le').swap16()]) {
+    await writeFile(join(root, path), encode('été\r\nabc'))
+    assert.match(await executeTool('read_file', { path }, root), /1\| été\n2\| abc/)
+    assert.match(await executeTool('search', { query: 'été' }, root), /test.txt:1: été/)
+    await executeTool('edit_file', { path, old_text: 'abc', new_text: '$&' }, root)
+    assert.deepEqual(await readFile(join(root, path)), encode('été\r\n$&'))
+  }
+})
 
 test('read_file pagine et numérote les lignes', async t => {
   const root = await fixture(t)

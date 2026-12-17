@@ -2,12 +2,12 @@ import { readFile, writeFile, mkdir, readdir, stat, realpath } from 'node:fs/pro
 import { dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path'
 import { runCommandTool } from './native-shell.ts'
 import { isProjectPath } from '../shared/composer.ts'
+import { decodeText, encodeText, MAX_IMAGE_BYTES, readContent, type FileRead } from './file-content.ts'
+import type { ImageAttachment } from '../types.ts'
 
 type ToolArgs = Record<string, unknown>
 interface SkillReference { path: string }
 
-const MAX_READ_LINES = 200
-const MAX_CHARS = 12000
 const MAX_MATCHES = 30
 const MAX_LIST = 200
 const MAX_SCAN = 20000
@@ -125,7 +125,7 @@ async function skillResource(target: string, skills: SkillReference[]): Promise<
   }
 }
 
-async function readFileTool(args: ToolArgs, root: string, skills: SkillReference[]): Promise<string> {
+async function readFileTool(args: ToolArgs, root: string, skills: SkillReference[]): Promise<FileRead> {
   let target, rel
   if (typeof args.path === 'string' && isAbsolute(args.path)) {
     const normalized = normalize(args.path)
@@ -150,24 +150,12 @@ async function readFileTool(args: ToolArgs, root: string, skills: SkillReference
   if (!info?.isFile()) {
     throw new Error(`Fichier introuvable : ${rel}. Utilisez list_files pour trouver le bon chemin.`)
   }
-  if (info.size > 2 * 1024 * 1024) throw new Error('Fichier trop volumineux : ' + rel)
-  const text = await readFile(target, 'utf8')
-  if (text.includes('\0')) throw new Error('Fichier binaire : ' + rel)
-  const lines = text.split(/\r?\n/)
-  const offset = Math.max(1, Math.floor(Number(args.offset)) || 1)
-  const limit = Math.min(500, Math.max(1, Math.floor(Number(args.limit)) || MAX_READ_LINES))
-  const slice = lines.slice(offset - 1, offset - 1 + limit)
-  let out = ''
-  for (let i = 0; i < slice.length; i++) {
-    const rendered = `${offset + i}| ${slice[i]}\n`
-    if (out.length + rendered.length > MAX_CHARS) break
-    out += rendered
+  if (info.size > MAX_IMAGE_BYTES) throw new Error('Fichier trop volumineux : ' + rel)
+  if (!isAbsolute(rel)) {
+    const [base, file] = await Promise.all([realpath(root), realpath(target)])
+    target = resolveInside(base, file).target
   }
-  const shown = out.split('\n').filter(Boolean).length
-  const next = offset + shown
-  const note = offset - 1 + shown < lines.length ?
-    `\n…[${rel} : lignes ${offset}-${offset + shown - 1} sur ${lines.length}, la suite est à partir de la ligne ${next} — rappelez read_file avec path="${rel}", offset=${next}]` : ''
-  return `[${rel}]\n` + out.trimEnd() + note
+  return readContent(rel, await readFile(target), args)
 }
 
 async function writeFileTool(args: ToolArgs, root: string): Promise<string> {
@@ -182,9 +170,12 @@ async function editFileTool(args: ToolArgs, root: string): Promise<string> {
   const { target, rel } = resolveInside(root, args.path)
   if (typeof args.old_text !== 'string' || !args.old_text) throw new Error('old_text manquant.')
   if (typeof args.new_text !== 'string') throw new Error('new_text manquant.')
-  const text = await readFile(target, 'utf8').catch(() => {
+  const bytes = await readFile(target).catch(() => {
     throw new Error(`Fichier introuvable : ${rel}. Utilisez read_file pour vérifier le chemin ou write_file pour créer le fichier.`)
   })
+  const text = decodeText(bytes)
+  if (text === undefined) throw new Error('Fichier binaire ou encodage non pris en charge : ' + rel)
+  const replacement = args.new_text
   let count = text.split(args.old_text).length - 1
   let updated
   if (count === 0 && (text.includes('\r\n') || args.old_text.includes('\r\n'))) {
@@ -195,13 +186,13 @@ async function editFileTool(args: ToolArgs, root: string): Promise<string> {
     const normalizedCount = normalizedText.split(normalizedOld).length - 1
     if (normalizedCount > 0) {
       count = normalizedCount
-      if (count === 1) updated = normalizedText.replace(normalizedOld, normalizedNew).replaceAll('\n', eol)
+      if (count === 1) updated = normalizedText.replace(normalizedOld, () => normalizedNew).replaceAll('\n', eol)
     }
   }
   if (count === 0) throw new Error(`old_text introuvable dans ${rel}. Utilisez read_file pour relire le fichier et copier le texte exact.`)
   if (count > 1) throw new Error(`old_text apparaît ${count} fois dans ${rel} : précisez davantage de contexte.`)
-  if (updated === undefined) updated = text.replace(args.old_text, args.new_text)
-  await writeFile(target, updated, 'utf8')
+  if (updated === undefined) updated = text.replace(args.old_text, () => replacement)
+  await writeFile(target, encodeText(updated, bytes))
   return `Modifié ${rel} (1 remplacement).`
 }
 
@@ -230,9 +221,9 @@ async function searchTool(args: ToolArgs, root: string): Promise<string> {
     try {
       const info = await stat(join(root, rel))
       if (!info.isFile() || info.size > 512 * 1024) continue
-      text = await readFile(join(root, rel), 'utf8')
+      text = decodeText(await readFile(join(root, rel)))
     } catch { continue }
-    if (text.slice(0, 4096).includes('\0')) continue
+    if (text === undefined) continue
     const lines = text.split(/\r?\n/)
     for (let i = 0; i < lines.length && matches.length < MAX_MATCHES; i++) {
       if (regex ? regex.test(lines[i]) : lines[i].includes(args.query)) {
@@ -243,11 +234,15 @@ async function searchTool(args: ToolArgs, root: string): Promise<string> {
   return matches.length ? matches.join('\n') : 'Aucun résultat.'
 }
 
-async function executeTool(name: string, args: unknown, root: string, signal?: AbortSignal, skills: SkillReference[] = []): Promise<string> {
+async function executeTool(name: string, args: unknown, root: string, signal?: AbortSignal, skills: SkillReference[] = [], onImage?: (image: ImageAttachment) => void): Promise<string> {
   const normalizedArgs = normalizeArgs(name, args)
   try {
     switch (name) {
-      case 'read_file': return await readFileTool(normalizedArgs, root, skills)
+      case 'read_file': {
+        const result = await readFileTool(normalizedArgs, root, skills)
+        if (result.image) onImage?.(result.image)
+        return result.output
+      }
       case 'write_file': return await writeFileTool(normalizedArgs, root)
       case 'edit_file': return await editFileTool(normalizedArgs, root)
       case 'list_files': return await listFilesTool(normalizedArgs, root)

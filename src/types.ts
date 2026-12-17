@@ -3,7 +3,7 @@ export interface UpstreamModel {
   name: string
   reasoning: boolean
   input: string[]
-  contextWindow: number
+  contextWindow?: number
   maxTokens: number
   premier: boolean
   harness?: string
@@ -34,6 +34,7 @@ export interface ToolDefinition {
 
 export interface ApiMessage {
   role: 'system' | 'developer' | 'user' | 'assistant' | 'tool'
+  modelId?: string
   content?: string | unknown[]
   images?: ImageAttachment[]
   reasoning_content?: string

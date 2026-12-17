@@ -23,39 +23,33 @@ function thinkActivity({ runId, id, effort, nextOrdinal, emit }: ThinkActivityOp
   preview(delta?: string): void
   finish(status?: NonNullable<ThinkStep['status']>, tokens?: number): void
 } {
-  const start = Date.now()
+  let start = 0
   let step: ThinkStep | undefined
   let end: number | undefined
   let lastPreview: number | undefined
   let detail = ''
 
-  function show() {
-    if (step) return
-    step = { id, runId, ordinal: nextOrdinal(), type: 'reasoning', label: 'Think', effort }
-    emit({ ...step, status: 'running', detail })
-  }
-
   function preview(delta = ''): void {
-    if (end !== undefined) return
+    if (end !== undefined || !delta || (!step && !delta.trim())) return
     const now = Date.now()
     detail += delta
-    if (!step) show()
-    else {
-      if (!delta || (lastPreview !== undefined && now - lastPreview < 150)) return
-      emit({ ...step, status: 'running', detail })
+    if (!step) {
+      start = now
+      step = { id, runId, ordinal: nextOrdinal(), type: 'reasoning', label: 'Think', effort }
     }
+    if (lastPreview !== undefined && now - lastPreview < 150) return
+    emit({ ...step, status: 'running', detail })
     lastPreview = now
   }
 
   // Les statistiques arrivent parfois après le premier fragment de la réponse.
   function finish(status: NonNullable<ThinkStep['status']> = 'completed', tokens = 0): void {
-    if (tokens) show()
-    if (!step || (end !== undefined && !tokens)) return
+    if (end !== undefined && !tokens) return
     end ??= Date.now()
+    if (!step) return
     emit({ ...step, status, detail, elapsed: end - start, tokens })
   }
 
-  if (effort) show()
   return { preview, finish }
 }
 

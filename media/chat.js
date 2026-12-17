@@ -30,7 +30,7 @@ function localize({ locale, translations: copy }) {
     for (const name of ['title', 'placeholder', 'aria-placeholder', 'aria-label']) {
       if (el.hasAttribute(name)) el.setAttribute(name, t(el.getAttribute(name)))
     }
-    if (!el.matches('#welcome button, h1, #earlier, #edit-queued span, #tool-state span, #sandbox-lock')) continue
+    if (!el.matches('#welcome button, h1, #earlier, #edit-queued span, #tool-state span, #sandbox-lock, .approval-actions button, .context-heading strong')) continue
     for (const node of el.childNodes) {
       if (node.nodeType === Node.TEXT_NODE && node.data.trim()) node.data = t(node.data.trim())
     }
@@ -178,7 +178,8 @@ function updateActivity() {
   activity.hidden = !state.running
   const run = runs.get(state.runId)
   toggle.disabled = !run?.steps.size
-  $('#working').textContent = [t('En cours'), effortLabel(state.activeEffort)].filter(Boolean).join(' · ')
+  $('#working').textContent = state.approval ? t('Approbation requise') :
+    [t('En cours'), effortLabel(state.activeEffort)].filter(Boolean).join(' · ')
   $('#step-count').textContent = run?.stepCount || ''
   const phase = { queued: t('En file d’attente'), preparing: t('Préparation'), starting: t('Démarrage'), waiting: t('En attente') }
   const last = $('#messages').lastElementChild
@@ -189,6 +190,7 @@ function updateActivity() {
   const tracking = state.running && !state.pending
   const tools = $('#tool-state')
   tools.firstElementChild.setAttribute('aria-current', String(Boolean(tracking && executing)))
+  tools.querySelector('.think').hidden = !thinking
   tools.querySelector('.think').setAttribute('aria-current', String(Boolean(tracking && thinking)))
   tools.lastElementChild.setAttribute('aria-current', String(Boolean(tracking && !thinking && !executing && !streaming)))
   const status = state.pending ? t(state.approval ? 'Approbation requise' : 'Votre réponse est attendue') :
@@ -208,13 +210,14 @@ function update() {
   directButton.setAttribute('aria-label', directButton.title)
   directButton.disabled = Boolean(state.sending)
   document.body.classList.toggle('pending', Boolean(state.pending))
+  renderApproval(state.approval)
   const busy = state.running || state.sending
   updateActivity()
   $('#image').hidden = !preview.hasAttribute('src')
   $('#image').disabled = Boolean(state.sending)
   $('#image').title = [t('Retirer l’image'), state.imageHint].filter(Boolean).join('\n')
   const locked = !online || !state.ready || state.sending
-  const empty = Boolean(reader) || (!input.textContent.trim() && $('#image').hidden)
+  const empty = Boolean(reader) || (!input.textContent.trim() && !attachment?.text && $('#image').hidden)
   const paused = Boolean(state.taskPaused)
   const followUp = state.running && state.runId && !locked && !empty
   canSend = {
@@ -240,8 +243,8 @@ function update() {
   }
   input.setAttribute('aria-keyshortcuts', state.running && queueing ? 'Enter Control+Enter Meta+Enter' : 'Enter')
   $('#project').disabled = !online || state.sending
-  $('#model').disabled = $('#thinking').disabled = locked || state.running
-  $('#mode').disabled = $('#model').disabled || !state.modes?.length
+  $('#model').disabled = $('#thinking').disabled = locked
+  $('#mode').disabled = locked || state.running || !state.modes?.length
   $('#more').disabled = !online || state.sending
   $('#thinking').hidden = !state.levels?.length
   $('#thinking').textContent = effortLabel(state.effort) || t('Réflexion')
@@ -252,7 +255,9 @@ function update() {
   $('#project span').textContent = state.project || (online ? t('Choisir un projet') : t('Projet'))
   $('#project').title = state.project || t('Choisir un projet')
   $('#model span').textContent = state.model || (online ? t('Choisir un modèle') : t('Modèle'))
-  $('#model').title = [state.provider, state.model].filter(Boolean).join(' · ') || t('Choisir un modèle')
+  $('#model').classList.toggle('switching', Boolean(state.switchingModel))
+  $('#model').title = [state.provider, state.model, state.switchingModel && t('Changement au prochain appel du modèle')].filter(Boolean).join(' · ') || t('Choisir un modèle')
+  $('#model').setAttribute('aria-label', $('#model').title)
   renderContext(state.context)
   const mode = modes[state.mode] || modes['approval-required']
   $('#mode span').textContent = t(mode[0])
@@ -269,8 +274,6 @@ function update() {
   if (connection === 'offline') notice(issue || 'Panneau déconnecté.', 'Reconnecter', 'reconnect')
   else if (issue) notice(issue, account ? 'Ouvrir DeepAI' : 'Fermer', account ? 'official' : 'dismiss')
   else if (online && !state.project) notice('Choisissez un dossier pour commencer.', 'Choisir', 'project')
-  else if (state.approval) notice(t(state.approval) + t(' en attente de votre accord.'), 'Examiner', 'review')
-  else if (state.pending) notice('Une demande attend votre validation.', 'Examiner dans DeepAI', 'official')
   else if (state.submitting && !state.running) notice(state.submitting)
   else if (state.failure) {
     const resume = state.failed && !state.unavailable && lastPrompt && !input.textContent
@@ -282,25 +285,83 @@ function update() {
   else notice()
 }
 
-function renderContext(context) {
-  const meter = $('#context-meter')
-  if (!meter) return
-  const used = Number(context?.used)
-  const total = Number(context?.total)
-  if (!Number.isFinite(used) || !Number.isFinite(total) || total <= 0 || used <= 0) {
-    meter.hidden = true
+function renderApproval(request) {
+  const panel = $('#approval')
+  const deny = $('#approval-deny')
+  const allow = $('#approval-allow')
+  if (!request) {
+    if (panel.hidden) return
+    const focused = panel.contains(document.activeElement)
+    panel.hidden = true
+    delete panel.dataset.id
+    $('#approval-detail').textContent = ''
+    deny.onclick = allow.onclick = null
+    if (focused) input.focus()
     return
   }
-  const ratio = Math.max(0, Math.min(1, used / total))
-  const percent = Math.round(ratio * 100)
-  meter.hidden = false
-  meter.dataset.level = ratio >= 0.9 ? 'full' : ratio >= 0.75 ? 'warn' : 'ok'
-  const fill = meter.querySelector('.fill')
-  fill.style.strokeDasharray = String(Math.max(ratio * 100, 0.01)) + ' 100'
-  const compact = value => value >= 1000 ? (value / 1000).toFixed(value >= 100000 ? 0 : 1).replace(/\.0$/, '') + 'k' : String(value)
-  meter.title = t('Contexte utilisé') + ' : ' + compact(used) + ' / ' + compact(total) +
-    ' (' + percent + '%)' + (context?.window ? ' · ' + compact(context.window) : '')
-  meter.setAttribute('aria-label', meter.title)
+  if (panel.dataset.id === request.id) return
+  panel.dataset.id = request.id
+  panel.hidden = false
+  $('#approval-title').textContent = request.title
+  $('#approval-target').textContent = request.target
+  $('#approval-detail').textContent = request.detail
+  $('#approval-detail').scrollTop = 0
+  const target = state.runId
+  const decide = accepted => {
+    if (panel.dataset.id !== request.id || allow.disabled) return
+    deny.disabled = allow.disabled = true
+    vscode.postMessage({ type: 'toolApproval', target, id: request.id, allow: accepted })
+  }
+  deny.disabled = allow.disabled = false
+  deny.onclick = () => decide(false)
+  allow.onclick = () => decide(true)
+}
+
+const contextWrap = $('#context-wrap')
+const contextMeter = $('#context-meter')
+const contextTip = $('#context-tip')
+function showContext() {
+  if (contextWrap.hidden) return
+  contextTip.hidden = false
+  const { left, width } = contextWrap.getBoundingClientRect()
+  const tipWidth = contextTip.offsetWidth
+  const x = Math.max(10, Math.min(left + (width - tipWidth) / 2, innerWidth - tipWidth - 10))
+  contextTip.style.left = Math.round(x - left) + 'px'
+}
+contextWrap.onmouseenter = contextMeter.onfocus = showContext
+contextWrap.onmouseleave = () => { if (!contextMeter.matches(':focus-visible')) contextTip.hidden = true }
+contextMeter.onblur = () => { contextTip.hidden = true }
+contextMeter.onclick = showContext
+window.addEventListener('resize', () => { if (!contextTip.hidden) showContext() })
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !contextTip.hidden) contextTip.hidden = true
+})
+
+let contextKey
+function renderContext(context) {
+  const { used, total, input, output, model } = context || {}
+  const locale = document.documentElement.lang
+  const key = [locale, used, total, input, output, model].join('|')
+  if (contextKey === key) return
+  contextKey = key
+  contextWrap.hidden = ![used, total, input, output].every(Number.isSafeInteger) || used <= 0 || total <= 0
+  if (contextWrap.hidden) {
+    contextTip.hidden = true
+    return
+  }
+  const ratio = used / total
+  const format = n => n.toLocaleString(locale)
+  const percent = ratio.toLocaleString(locale, { style: 'percent', maximumFractionDigits: 1 })
+  contextWrap.dataset.level = ratio >= 0.9 ? 'full' : ratio >= 0.75 ? 'warn' : 'ok'
+  const width = Math.min(100, ratio * 100)
+  contextMeter.querySelector('.fill').style.strokeDasharray = width + ' 100'
+  contextTip.querySelector('.context-bar i').style.width = width + '%'
+  contextMeter.setAttribute('aria-label', t('Contexte utilisé') + ' · ' + percent)
+  $('#context-percent').textContent = percent
+  $('#context-tokens').textContent = format(used) + ' / ' + format(total) + ' ' + t('jetons')
+  $('#context-input').textContent = t('Entrée') + ' ' + format(input)
+  $('#context-output').textContent = t('Sortie') + ' ' + format(output)
+  $('#context-source').textContent = [t('Dernier appel'), model].filter(Boolean).join(' · ')
 }
 
 function inline(element, text) {
@@ -735,12 +796,8 @@ function showWebSources(pre, sources) {
   }
 }
 
-function showThink(pre, { status, detail }, previous) {
+function showThink(pre, { detail }, previous) {
   pre.className = 'think-output'
-  if (!detail?.trim()) {
-    pre.textContent = status === 'running' ? '…' : t('Ce modèle n’a transmis aucun texte de réflexion.')
-    return
-  }
   const follow = pre.scrollHeight - pre.clientHeight - pre.scrollTop < 24
   if (previous?.trim() && detail.startsWith(previous) && pre.firstChild) {
     pre.firstChild.appendData(detail.slice(previous.length))
@@ -853,12 +910,12 @@ function renderStep(row, animate, previousStep) {
   else if (row.step.sources?.length) showWebSources(pre, row.step.sources)
   else if (readOutput != null) showRead(pre, path, readOutput)
   else if (!pre.classList.contains('read-output')) pre.textContent = extra || t(stepStatus[status] || 'En attente')
-  if (row.step.screenshot) {
+  if (row.step.image) {
     const zoom = document.createElement('button')
     zoom.className = 'browser-shot'
     const image = new Image()
-    image.alt = t('Agrandir la capture du navigateur')
-    image.src = 'data:image/jpeg;base64,' + row.step.screenshot
+    image.alt = t('Agrandir l’image')
+    image.src = 'data:' + row.step.image.mimeType + ';base64,' + row.step.image.data
     zoom.append(image)
     zoom.onclick = () => {
       $('#viewer img').src = image.src
@@ -900,6 +957,7 @@ function activityGroup(runId, reply) {
 }
 
 function activityRow(step, animate) {
+  if (step.type === 'reasoning' && !step.detail?.trim()) return
   const { id, runId, ordinal } = step
   const run = activityGroup(runId)
   if (!run.changed) {
@@ -914,7 +972,7 @@ function activityRow(step, animate) {
     run.list.insertBefore(row, next || null)
     run.steps.set(id, row)
   }
-  if (row.step && ['type', 'toolIcon', 'status', 'label', 'detail', 'effort', 'tokens', 'elapsed', 'command', 'toolInput', 'cwd', 'exitCode', 'readOutput', 'output', 'screenshot', 'sources', 'deferredRead', 'runId'].every(key => row.step[key] === step[key])) return
+  if (row.step && ['type', 'toolIcon', 'status', 'label', 'detail', 'effort', 'tokens', 'elapsed', 'command', 'toolInput', 'cwd', 'exitCode', 'readOutput', 'output', 'image', 'sources', 'deferredRead', 'runId'].every(key => row.step[key] === step[key])) return
   const previous = row.step
   const live = animate && state.running && runId === state.runId && row === run.list.lastElementChild
   const slide = live && !previous && row.previousElementSibling && toggle.getAttribute('aria-expanded') === 'false'
@@ -1402,6 +1460,7 @@ function modeMenu() {
 function toolsMenu() {
   renderMenu(t('Outils et pièces jointes'), [
     { label: t('Mentionner un fichier ou dossier'), note: '@', run: () => insert('@', null, true) },
+    { label: t('Joindre une image'), run: () => $('#choose-image').click() },
     { label: t('Joindre la sélection'), run: () => post('attach') },
     { label: t('Skills et commandes'), note: '/', run: () => insert('/', null, true) },
     ...(!state.sandboxOnly ? [{ label: t('Outils MCP'), note: '/mcp', run: () => insert('/mcp', null, true) }] : []),
@@ -1551,15 +1610,12 @@ function clearImage() {
   preview.removeAttribute('src')
 }
 
-input.addEventListener('paste', event => {
-  const files = event.clipboardData?.files
-  if (!files?.length) return
-  event.preventDefault()
-  if (state.sending || reader) return
+function attachImage(files) {
+  if (!files?.length || state.sending || reader) return
   const file = files[0]
   account = false
   if (preview.hasAttribute('src')) {
-    issue = 'Retirez l’image avant d’en coller une autre.'
+    issue = 'Retirez l’image avant d’en joindre une autre.'
     return update()
   }
   if (files.length !== 1 || !/^image\/(png|jpeg|webp|gif)$/.test(file.type) || !file.size || file.size > 10485760) {
@@ -1580,6 +1636,25 @@ input.addEventListener('paste', event => {
   }
   reader.readAsDataURL(file)
   update()
+}
+
+$('#choose-image').onchange = event => {
+  attachImage(event.target.files)
+  event.target.value = ''
+  input.focus()
+}
+input.addEventListener('paste', event => {
+  if (!event.clipboardData?.files.length) return
+  event.preventDefault()
+  attachImage(event.clipboardData.files)
+})
+input.addEventListener('dragover', event => {
+  if (event.dataTransfer?.types.includes('Files')) event.preventDefault()
+})
+input.addEventListener('drop', event => {
+  if (!event.dataTransfer?.files.length) return
+  event.preventDefault()
+  attachImage(event.dataTransfer.files)
 })
 
 window.addEventListener('message', ({ data }) => {

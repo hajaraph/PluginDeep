@@ -58,6 +58,11 @@ async function run(name, args) {
     let patch = ''
     for (const path of paths) {
       const before = original[base + path]
+      if (before instanceof Uint8Array) {
+        const after = await fs.readFileBuffer(base + path).catch(() => undefined)
+        if (!after || !Buffer.from(before).equals(after)) patch += 'Binary change: ' + path + '\n'
+        continue
+      }
       const after = await fs.readFile(base + path).catch(() => undefined)
       if (before === after) continue
       patch += createTwoFilesPatch(before == null ? '/dev/null' : 'a/' + path, after == null ? '/dev/null' : 'b/' + path,
@@ -79,6 +84,7 @@ async function run(name, args) {
     let re
     try { re = new RegExp(args.query) } catch { /* recherche littérale */ }
     for (const path of paths) {
+      if (original[base + path] instanceof Uint8Array) continue
       const lines = (await fs.readFile(base + path)).split(/\r?\n/)
       for (const [index, line] of lines.entries()) {
         if (re ? re.test(line) : line.includes(args.query)) hits.push(path + ':' + (index + 1) + ': ' + line.slice(0, 250))
@@ -89,12 +95,12 @@ async function run(name, args) {
   }
   const path = pathOf(args.path)
   if (name === 'read_file') {
-    const start = Math.max(0, (Number(args.offset) || 1) - 1)
-    const lines = (await fs.readFile(path)).split(/\r?\n/)
-    return { output: lines.slice(start, start + Math.min(500, Number(args.limit) || 200)).map((line, i) => (start + i + 1) + '| ' + line).join('\n') }
+    if ((await fs.stat(path)).size > 10 * 1024 * 1024) throw Error('File too large')
+    return { output: '', bytes: await fs.readFileBuffer(path) }
   }
   let content = args.content
   if (name === 'edit_file') {
+    if (original[path] instanceof Uint8Array) throw Error('Cannot edit a binary image as text')
     const current = await fs.readFile(path)
     if (!args.old_text || typeof args.new_text !== 'string' || current.split(args.old_text).length !== 2) throw Error('Expected one exact match')
     content = current.replace(args.old_text, () => args.new_text)

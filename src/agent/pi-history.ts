@@ -21,9 +21,17 @@ interface PiMessage extends JsonRecord {
 }
 interface PiUsage extends UsageRecord {
   input?: number
+  output?: number
+  totalTokens?: number
   cacheRead?: number
   cacheWrite?: number
   cost?: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number }
+}
+export interface ContextReading {
+  modelId?: string
+  input: number
+  output: number
+  used: number
 }
 export interface PiEntry extends JsonRecord {
   type: string
@@ -48,6 +56,7 @@ export interface PiSession {
   messages: ApiMessage[]
   messageIds: string[]
   lastUsageInput?: number
+  lastUsage?: ContextReading
 }
 interface PiAssistantOptions {
   text?: string
@@ -147,7 +156,7 @@ function parsePiSession(text: string): PiSession | undefined {
   let modelId: string | undefined
   let thinkingLevel: string | undefined
   let lastId: string | undefined
-  let lastUsageInput: number | undefined
+  let lastUsage: ContextReading | undefined
   const messages: ApiMessage[] = []
   const messageIds: string[] = []
   for (const line of String(text).split(/\r?\n/)) {
@@ -156,7 +165,11 @@ function parsePiSession(text: string): PiSession | undefined {
     try { entry = JSON.parse(line) as PiEntry } catch { continue }
     if (entry.id) lastId = entry.id
     if (entry.type === 'session') { header = entry; continue }
-    if (entry.type === 'model_change') { modelId = entry.modelId; continue }
+    if (entry.type === 'model_change') {
+      if (entry.modelId !== modelId) thinkingLevel = undefined
+      modelId = entry.modelId
+      continue
+    }
     if (entry.type === 'thinking_level_change') { thinkingLevel = entry.thinkingLevel; continue }
     if (entry.type === 'compaction') {
       if (typeof entry.summary === 'string' && entry.summary) {
@@ -166,6 +179,7 @@ function parsePiSession(text: string): PiSession | undefined {
         messages.length = 0
         messageIds.length = 0
         messages.push({ role: 'user', content: SUMMARY_PREFIX + '\n' + entry.summary }, ...kept)
+        lastUsage = undefined
         messageIds.push(entry.id || '', ...keptIds)
       }
       continue
@@ -185,7 +199,12 @@ function parsePiSession(text: string): PiSession | undefined {
       messages.push(parsed)
       messageIds.push(entryId)
     } else if (message.role === 'assistant') {
-      let content = ''
+      if (typeof message.model === 'string' && message.model && message.model !== modelId) {
+        modelId = message.model
+        thinkingLevel = undefined
+      }
+      if (message.thinkingLevel) thinkingLevel = message.thinkingLevel
+      let content = typeof message.content === 'string' ? message.content : ''
       let reasoning = ''
       const toolCalls: NonNullable<ApiMessage['tool_calls']> = []
       for (const block of Array.isArray(message.content) ? message.content : []) {
@@ -202,19 +221,23 @@ function parsePiSession(text: string): PiSession | undefined {
         }
       }
       if (!content && !toolCalls.length) continue
-      if (message.usage) lastUsageInput = contextTokens(message.usage) || lastUsageInput
+      lastUsage = contextReading(message.usage, modelId)
       const parsed: ApiMessage = { role: 'assistant', content }
+      if (modelId) parsed.modelId = modelId
       if (reasoning) parsed.reasoning_content = reasoning
       if (toolCalls.length) parsed.tool_calls = toolCalls
       messages.push(parsed)
       messageIds.push(entryId)
     } else if (message.role === 'toolResult') {
-      messages.push({ role: 'tool', tool_call_id: message.toolCallId, content: contentText(message.content) })
+      const images = imageBlocks(message.content)
+      const parsed: ApiMessage = { role: 'tool', tool_call_id: message.toolCallId, content: contentText(message.content) }
+      if (images.length) parsed.images = images
+      messages.push(parsed)
       messageIds.push(entryId)
     }
   }
   if (!header || typeof header.id !== 'string') return undefined
-  return { id: header.id, cwd: header.cwd, modelId, thinkingLevel, lastId, messages, messageIds, lastUsageInput }
+  return { id: header.id, cwd: header.cwd, modelId, thinkingLevel, lastId, messages, messageIds, lastUsage, lastUsageInput: lastUsage?.input }
 }
 
 function userContent(text: string, images: ImageAttachment[] = []): Array<{ type: 'text'; text: string } | ({ type: 'image' } & ImageAttachment)> {
@@ -246,8 +269,16 @@ function tokenUsage(usage: UsageRecord = {}): { input: number; output: number; c
   }
 }
 
-function contextTokens(usage: PiUsage | undefined): number {
-  return (usage?.input || 0) + (usage?.cacheRead || 0) + (usage?.cacheWrite || 0)
+export function contextReading(usage: PiUsage | undefined, modelId?: string): ContextReading | undefined {
+  if (!usage) return
+  const measured = usage.input === undefined ? tokenUsage(usage) : usage
+  // Pi sépare le cache de l'entrée. Les jetons de réflexion sont déjà inclus dans la sortie.
+  const input = (measured.input ?? 0) + (measured.cacheRead ?? 0) + (measured.cacheWrite ?? 0)
+  const output = measured.output ?? 0
+  if (!Number.isSafeInteger(input) || input <= 0 || !Number.isSafeInteger(output) || output < 0) return
+  const total = measured.totalTokens ?? 0
+  const used = Number.isSafeInteger(total) && total >= input + output ? total : input + output
+  return { input, output, used, modelId }
 }
 
 function piAssistantEntry(parentId: string | null | undefined, {
@@ -278,11 +309,11 @@ function piAssistantEntry(parentId: string | null | undefined, {
   return piEntry('message', parentId, { message })
 }
 
-function piToolResultEntry(parentId: string | null | undefined, toolCallId: string, toolName: string, text: string, isError: boolean, durationMs: number): PiEntry {
+function piToolResultEntry(parentId: string | null | undefined, toolCallId: string, toolName: string, text: string, isError: boolean, durationMs: number, images: ImageAttachment[] = []): PiEntry {
   return piEntry('message', parentId, {
     message: {
       role: 'toolResult', toolCallId, toolName,
-      content: [{ type: 'text', text }],
+      content: userContent(text, images),
       isError: Boolean(isError), durationMs: durationMs || 0,
       timestamp: Date.now()
     }
@@ -290,7 +321,7 @@ function piToolResultEntry(parentId: string | null | undefined, toolCallId: stri
 }
 
 export {
-  tokenUsage, contextTokens,
+  tokenUsage,
   SUMMARY_PREFIX, slugForCwd, piHomeDir, piSessionsDir, newSessionId, newEntryId,
   contentText, imageBlocks, cleanUserText, titleFromContent, stripLegacyImageInstructions,
   sessionHeader, piEntry, parsePiSession, userContent, piUserEntry, piAssistantEntry, piToolResultEntry

@@ -9,10 +9,11 @@ export function tool(name: string, description: string, properties: Record<strin
 export function fileTools(virtual = false) {
   return [
     tool('read_file', virtual
-      ? 'Read a text file in the in-memory project with line numbers. Use offset and limit for large files.'
-      : 'Read a known text file with line numbers. Accepts workspace paths and absolute paths to discovered skills and their references. For large files use offset/limit and continue from the next offset in the result.', {
+      ? 'Read text with line numbers or a PNG, JPEG, WebP or GIF image from the in-memory project. Follow offset and column for long files.'
+      : 'Read text with line numbers or a PNG, JPEG, WebP or GIF image. Accepts workspace paths and absolute paths to discovered skills and their references. Follow offset and column for long files.', {
       path: { type: 'string', description: 'Workspace-relative file path' },
       offset: { type: 'integer', minimum: 1, description: 'First line to read, 1-based (default 1)' },
+      column: { type: 'integer', minimum: 1, description: '1-based continuation column of the first line, if truncated' },
       limit: { type: 'integer', minimum: 1, maximum: 500, description: 'Maximum lines to return (default 200, max 500)' }
     }, ['path']),
     tool('edit_file', 'Replace one exact match in an existing file. Use read_file to identify a unique old_text, including whitespace and enough surrounding lines.', {

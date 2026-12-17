@@ -3,7 +3,7 @@ const { test } = require('node:test')
 const {
   SUMMARY_PREFIX, slugForCwd, piSessionsDir, sessionHeader, piEntry,
   parsePiSession, piUserEntry, piAssistantEntry, piToolResultEntry,
-  titleFromContent, userContent
+  titleFromContent, userContent, contextReading
 } = require('../../src/agent/pi-history.ts')
 
 test('slug du cwd comme les dossiers sessions du Desktop', () => {
@@ -161,5 +161,23 @@ test('Pi conserve le contexte total avec le cache et les tokens Think des deux A
     assert.equal(row.message.usage.totalTokens, 105)
     const lines = [sessionHeader('test', 'd:\\test'), row].map(x => JSON.stringify(x)).join('\n')
     assert.equal(parsePiSession(lines).lastUsageInput, 90)
+    assert.deepEqual(parsePiSession(lines).lastUsage, { modelId: 'test', input: 90, output: 15, used: 105 })
   }
+})
+
+test('la jauge compte le cache et la réflexion une seule fois et garde le modèle qui a émis le relevé', () => {
+  const usage = { prompt_tokens: 14000, prompt_cache_hit_tokens: 3000, completion_tokens: 137,
+    completion_tokens_details: { reasoning_tokens: 100 }, total_tokens: 14137 }
+  const expected = { modelId: 'pi', input: 14000, output: 137, used: 14137 }
+  assert.deepEqual(contextReading(usage, 'pi'), expected)
+  assert.deepEqual(contextReading({ input: 10000, cacheRead: 3000, cacheWrite: 1000, output: 137 }, 'pi'), expected)
+  const rows = [sessionHeader('test', '/project'), piAssistantEntry(null, { modelId: 'pi', text: 'ok', usage }),
+    piEntry('model_change', null, { modelId: 'dsh' })]
+  const read = () => parsePiSession(rows.map(m => JSON.stringify(m)).join('\n'))
+  assert.deepEqual(read().lastUsage, expected)
+  assert.equal(read().modelId, 'dsh')
+  rows.push(piAssistantEntry(null, { modelId: 'dsh', text: 'suite' }))
+  assert.equal(read().lastUsage, undefined)
+  rows.push(piAssistantEntry(null, { modelId: 'pi', text: 'ok', usage }), piEntry('compaction', null, { summary: 'résumé' }))
+  assert.equal(read().lastUsage, undefined)
 })

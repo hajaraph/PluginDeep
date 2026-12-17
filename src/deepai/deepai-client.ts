@@ -274,11 +274,11 @@ function normalizeModel(raw: unknown): UpstreamModel | undefined {
     id,
     name: typeof model.name === 'string' && model.name ? model.name : id,
     reasoning: model.reasoning === true,
-    input: Array.isArray(model.input) ? model.input.filter((value): value is string => typeof value === 'string') : [],
-    contextWindow: typeof model.contextWindow === 'number' && Number.isSafeInteger(model.contextWindow) && model.contextWindow > 0 ? model.contextWindow : 131072,
+    input: Array.isArray(model.input) ? model.input.filter((value): value is string => typeof value === 'string').map(value => value.trim().toLowerCase()) : [],
+    contextWindow: typeof model.contextWindow === 'number' && Number.isSafeInteger(model.contextWindow) && model.contextWindow > 0 ? model.contextWindow : undefined,
     maxTokens: typeof model.maxTokens === 'number' && Number.isSafeInteger(model.maxTokens) && model.maxTokens > 0 ? model.maxTokens : 32768,
     premier: model.premier === true,
-    ...(model.harness === 'deepseek' ? { harness: 'deepseek' } : {}),
+    ...(typeof model.harness === 'string' && /^(deepseek|dsh|pi)$/i.test(model.harness) ? { harness: model.harness.toLowerCase() } : {}),
     api: typeof model.api === 'string' ? model.api : undefined,
     theosPerRequest: typeof model.theosPerRequest === 'string' ? model.theosPerRequest : undefined,
     theosPerSecond: model.theosPerSecond && typeof model.theosPerSecond === 'object' && !Array.isArray(model.theosPerSecond) ?
@@ -580,7 +580,7 @@ class DeepAIClient {
       }
       if (message.role === 'assistant') {
         if (Array.isArray(message.tool_calls) && message.tool_calls.length) out.tool_calls = message.tool_calls
-        if (typeof message.reasoning_content === 'string' && message.reasoning_content) {
+        if (typeof message.reasoning_content === 'string') {
           out.reasoning_content = message.reasoning_content
         }
       }
@@ -861,6 +861,7 @@ export {
   detectMachineFingerprint,
   endpointFor,
   effortsForModel,
+  imagesSupported,
   isFreeModel,
   laneCandidates,
   machineFingerprint,

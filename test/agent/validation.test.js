@@ -7,6 +7,7 @@ const { Sandbox } = require('../../src/validation/sandbox.ts')
 const { inspectProject, ValidationCycle } = require('../../src/validation/project.ts')
 const { validate, isolatedTools, toolPolicy, usesSandbox, validationTools } = require('../../src/validation/tools.ts')
 const { checkModel } = require('../../src/validation/model-check.ts')
+const { executeTool } = require('../../src/agent/tools.ts')
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'pd-validation-'))
@@ -19,6 +20,36 @@ async function fixture(t) {
   const run = (name, args = {}) => validate(name, args, root, signal, box)
   return { root, box, run, signal }
 }
+
+test('la sandbox et le projet lisent les mêmes images et textes, sans modifier les octets', async t => {
+  const { root, run, signal } = await fixture(t)
+  const bytes = await readFile(join(__dirname, '../../media/logo.png'))
+  await writeFile(join(root, 'test.png'), bytes)
+  await writeFile(join(root, 'test.txt'), Buffer.from('\ufeffété\nsuite', 'utf16le'))
+  for (const path of ['test.png', 'test.txt']) {
+    const args = { file_path: path }
+    let image
+    const out = await executeTool('read_file', args, root, signal, [], value => { image = value })
+    const virtual = await run('read_file', args)
+    assert.equal(virtual.output, out)
+    assert.deepEqual(virtual.image, image)
+    if (path === 'test.png') {
+      assert.equal(image.mimeType, 'image/png')
+      assert.deepEqual(Buffer.from(image.data, 'base64'), bytes)
+      assert.ok(out.length < 100)
+    } else assert.match(out, /1\| été\n2\| suite/)
+  }
+  for (const path of ['/project/test.png', join(root, 'test.png'), '.\\test.png']) {
+    const read = await run('read_file', { path })
+    assert.deepEqual(Buffer.from(read.image.data, 'base64'), bytes)
+  }
+  assert.equal((await run('read_file', { path: join(root, '..', 'test.png') })).failed, true)
+  assert.equal((await run('sandbox_diff')).output, 'No changes')
+  const args = { path: 'test.png', old_text: 'PNG', new_text: 'xxx' }
+  assert.equal((await run('edit_file', args)).failed, true)
+  assert.match(await executeTool('edit_file', args, root), /binaire/)
+  assert.deepEqual(await readFile(join(root, args.path)), bytes)
+})
 
 test('les trois niveaux partagent le terminal virtuel et contrôlent les outils réels', () => {
   for (const mode of ['approval-required', 'auto', 'full-access']) {

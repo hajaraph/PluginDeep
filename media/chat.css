@@ -350,6 +350,7 @@ body > footer { padding:7px 10px 15px }
 #phase { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding:4px 0 2px; line-height:1.5 }
 #activity-toggle[aria-expanded=true] ~ #phase { margin-top:4px; padding-top:6px; border-top:1px solid var(--glass-edge) }
 #tool-state { padding-bottom:3px }
+#tool-state span + span::before { content:' · '; color:var(--subtle) }
 #tool-state [aria-current=true] { color:var(--vscode-foreground) }
 #activity-toggle[aria-expanded=false] ~ #tool-state { display:none }
 body:not(.pending) #activity-toggle[aria-expanded=false]:enabled ~ #phase { position:absolute; width:1px; height:1px; padding:0; clip-path:inset(50%) }
@@ -363,6 +364,26 @@ body:not(.pending) #activity-toggle[aria-expanded=false]:enabled ~ #phase { posi
 #notice { margin:0 4px 8px; color:var(--subtle); overflow-wrap:anywhere; max-height:19vh; overflow:auto; font-size:.93em }
 #action { color:var(--accent); padding:0 4px }
 #composer { padding:8px; border-radius:23px; color:var(--vscode-input-foreground); position:relative }
+#approval { margin:0 4px 6px; padding:4px 1px 10px; border-bottom:1px solid var(--glass-edge) }
+.approval-heading,.approval-actions,.context-heading,.context-parts { display:flex; align-items:center; gap:7px; flex-wrap:wrap }
+.approval-heading svg { color:var(--vscode-editorWarning-foreground,#e5b76a) }
+.approval-heading strong,.context-heading strong { font-weight:600 }
+#approval-target { margin-left:auto; color:var(--subtle); font-size:.9em; overflow-wrap:anywhere }
+#approval-detail {
+  margin:8px 0; padding:8px 10px; white-space:pre-wrap; overflow-wrap:anywhere; max-height:min(16vh,145px);
+  border:1px solid var(--glass-light); border-radius:9px; background:color-mix(in srgb,var(--glass-base) 90%,#000);
+  font-family:var(--vscode-editor-font-family,monospace); font-size:.94em; line-height:1.45; user-select:text; scrollbar-width:thin
+}
+.approval-actions { justify-content:flex-end; gap:6px }
+.approval-actions button { border-radius:14px; padding:4px 12px; font-size:.94em; font-weight:500 }
+#approval-deny { border:1px solid var(--glass-edge) }
+#approval-allow { background:var(--vscode-button-background,#0875b9); color:var(--vscode-button-foreground,#fff); border:1px solid transparent }
+#approval-allow:hover:not(:disabled) { background:var(--vscode-button-hoverBackground,#006aa9) }
+.pending #activity-toggle[aria-expanded=false] ~ :is(#steps,#phase) { display:none }
+.pending #activity-toggle { padding-bottom:9px }
+.pending #steps ol { max-height:15vh }
+.pending #prompt { min-height:3em; max-height:15vh }
+.pending #queued-messages { max-height:9vh }
 #outbox {
   overflow:clip; background:linear-gradient(90deg,#2198ef1c,#359cf50a 68%,transparent)
 }
@@ -397,20 +418,39 @@ button.mention:hover span { text-decoration:underline }
 .tool-end { margin-left:auto; max-width:100%; justify-content:flex-end; gap:5px }
 #more { flex:none; padding:6px }
 .model-group { display:flex; min-width:0; align-items:center; border-radius:18px; background:color-mix(in srgb,currentColor 12%,transparent); font-size:.91em }
-#context-meter { display:flex; align-items:center; flex:none; padding:2px; border-radius:18px; color:var(--subtle); cursor:default }
-#context-meter[hidden] { display:none }
+#context-wrap { position:relative; display:flex; flex:none; --meter:var(--vscode-charts-blue,#47bbdc) }
+#context-wrap[data-level=warn] { --meter:var(--vscode-editorWarning-foreground,#e5b76a) }
+#context-wrap[data-level=full] { --meter:var(--vscode-errorForeground,#ef7777) }
+#context-meter { padding:3px; border-radius:50%; color:var(--subtle); cursor:help }
 #context-meter .context-ring { width:18px; height:18px; flex:none; transform:rotate(-90deg) }
 #context-meter circle { fill:none; stroke-width:2.2 }
 #context-meter .track { stroke:color-mix(in srgb,currentColor 26%,transparent) }
-#context-meter .fill { stroke:var(--vscode-charts-blue,#47bbdc); stroke-dasharray:0 100; stroke-linecap:round; transition:stroke-dasharray .3s ease,stroke .3s ease }
-#context-meter[data-level=warn] .fill { stroke:var(--vscode-editorWarning-foreground,#e5b76a) }
-#context-meter[data-level=full] .fill { stroke:var(--vscode-errorForeground,#ef7777) }
+#context-meter .fill { stroke:var(--meter); stroke-dasharray:0 100; stroke-linecap:round }
+#context-tip {
+  position:absolute; bottom:calc(100% + 6px); z-index:5; width:min(256px,100vw - 24px); padding:12px 14px;
+  color:var(--vscode-foreground); background:var(--vscode-editorHoverWidget-background,var(--glass-base));
+  border:1px solid var(--vscode-editorHoverWidget-border,var(--glass-edge)); border-radius:14px;
+  box-shadow:0 5px 20px #0003; font-variant-numeric:tabular-nums; line-height:1.45
+}
+#context-tip::after { content:''; position:absolute; inset:100% 0 auto; height:7px }
+.context-heading,.context-parts { justify-content:space-between }
+#context-percent { color:var(--meter); font-weight:600 }
+.context-bar { height:5px; background:var(--glass-edge); margin:9px 0 7px; border-radius:8px }
+.context-bar i { display:block; height:100%; background:var(--meter); border-radius:inherit }
+.context-parts,#context-source { font-size:.92em; color:var(--subtle) }
+.context-parts { margin-top:2px }
+#context-source { margin-top:8px; padding-top:7px; border-top:1px solid var(--glass-edge); overflow-wrap:anywhere }
+@media (prefers-reduced-motion:no-preference) {
+  body:not(.vscode-reduce-motion) #context-meter .fill { transition:stroke-dasharray .25s ease,stroke .25s ease }
+  body:not(.vscode-reduce-motion) :is(#context-tip,#approval):not([hidden]) { animation:reveal 140ms var(--ease-out) }
+}
 @media (forced-colors:active) {
   #context-meter .fill { stroke:Highlight; forced-color-adjust:none }
 }
 .model-group button { padding:4px 7px; gap:4px; border-radius:14px; white-space:nowrap }
 .model-group button:disabled,#mode:disabled { opacity:.85 }
 #model { color:var(--vscode-input-foreground); font-weight:500 }
+#model.switching::before { content:'↻'; color:var(--vscode-textLink-foreground) }
 #model span { min-width:0; white-space:normal; overflow-wrap:anywhere; line-height:1.35 }
 #thinking { flex:none; justify-content:center; text-align:center; padding-left:9px; padding-right:9px }
 #picker.compact.thinking { width:min(256px,100%); max-height:none; padding:8px 10px }

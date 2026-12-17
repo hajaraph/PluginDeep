@@ -1,6 +1,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { createHash } = require('node:crypto')
+const { messagesForModel } = require('../../src/agent/conversation.ts')
 const {
   CHECK_IN_MIN_INTERVAL_MS, DeepAIClient, defaultEffort, detectMachineFingerprint, effortsForModel,
   isFreeModel, laneCandidates, machineFingerprint
@@ -339,6 +340,34 @@ test('images Responses API : input_image en data URL', async () => {
     { type: 'input_image', detail: 'auto', image_url: 'data:image/jpeg;base64,AAAA' },
     { type: 'input_text', text: 'Lis' }
   ])
+})
+
+test('un résultat image passe de Pi à DSH et Responses après le bloc des outils', async () => {
+  const history = [
+    { role: 'user', content: 'Lis' },
+    { role: 'assistant', modelId: 'pi', reasoning_content: 'pi-meta', content: '',
+      tool_calls: [{ id: 'r1', type: 'function', function: { name: 'read_file', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'r1', content: 'logo.png', images: [{ data: 'iVBORw0KGgo=', mimeType: 'image/png' }] }
+  ]
+  const bodies = []
+  const client = mockStream(body => {
+    bodies.push(body)
+    return sseResponse(body.input ? [{ type: 'response.output_text.delta', delta: 'OK' }] : [{ choices: [{ delta: { content: 'OK' } }] }])
+  })
+  for (const model of [{ id: 'deepseek-v4.1-flash', input: ['image'] }, { id: 'gpt-6', input: ['image'], api: 'openai-responses' }]) {
+    await client.chat({ model, messages: messagesForModel(history, model) })
+  }
+  const url = 'data:image/png;base64,iVBORw0KGgo='
+  assert.doesNotMatch(JSON.stringify(bodies), /pi-meta/)
+  const [assistant, result, images] = bodies[0].messages.slice(-3)
+  assert.equal(assistant.reasoning_content, '')
+  assert.equal(result.tool_call_id, 'r1')
+  assert.equal(images.content[0].image_url.url, url)
+  const [call, output, user] = bodies[1].input.slice(-3)
+  assert.equal(call.call_id, 'r1')
+  assert.equal(output.call_id, call.call_id)
+  assert.equal(output.output, 'logo.png')
+  assert.equal(user.content[0].image_url, url)
 })
 
 function mockStream(reply) {

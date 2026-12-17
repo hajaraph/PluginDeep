@@ -97,11 +97,23 @@
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 10 4-4 4 4"/></svg>
         </button>
         <div id="phase" role="status"></div>
-        <div id="tool-state"><span>Outils</span> · <span class="think">Think</span> · <span>Attente</span></div>
+        <div id="tool-state"><span>Outils</span><span class="think" hidden>Think</span><span>Attente</span></div>
         <div id="steps"></div>
       </section>
       <section id="outbox" aria-label="File d’attente" hidden>
         <div id="queued-messages" aria-live="polite"></div>
+      </section>
+      <section id="approval" aria-labelledby="approval-title" hidden>
+        <div class="approval-heading" role="status" aria-atomic="true">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3 6v5q0 7 9 11 9-4 9-11V6L12 2Z M12 8v5m0 3v.1"/></svg>
+          <strong id="approval-title"></strong>
+          <span id="approval-target"></span>
+        </div>
+        <pre id="approval-detail" tabindex="0"></pre>
+        <div class="approval-actions">
+          <button id="approval-deny" type="button">Refuser</button>
+          <button id="approval-allow" type="button">Autoriser une fois</button>
+        </div>
       </section>
       <div id="picker" hidden>
         <div class="model-filter">
@@ -117,6 +129,7 @@
         <div id="choices" role="listbox" aria-labelledby="caption"></div>
       </div>
       <div id="sandbox-lock" role="status" hidden>Sandbox uniquement · Outils de la machine désactivés</div>
+      <input id="choose-image" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
       <button id="image" hidden title="Retirer l’image" aria-label="Retirer l’image"><img alt="">×</button>
       <button id="file" hidden title="Retirer la sélection"><span></span><svg viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
       <div id="prompt" role="textbox" contenteditable="plaintext-only" aria-multiline="true" aria-label="Message" aria-controls="choices" aria-autocomplete="list" aria-placeholder="@ fichiers, / skills et commandes…" spellcheck="true"></div>
@@ -131,11 +144,20 @@
           </button>
         </div>
         <div class="tool-end">
-          <div id="context-meter" hidden>
-            <svg class="context-ring" viewBox="0 0 20 20" aria-hidden="true">
-              <circle class="track" cx="10" cy="10" r="7.06"/>
-              <circle class="fill" cx="10" cy="10" r="7.06" pathLength="100"/>
-            </svg>
+          <div id="context-wrap" hidden>
+            <button id="context-meter" type="button" aria-describedby="context-tip" aria-label="Contexte utilisé">
+              <svg class="context-ring" viewBox="0 0 20 20" aria-hidden="true">
+                <circle class="track" cx="10" cy="10" r="7.06"/>
+                <circle class="fill" cx="10" cy="10" r="7.06" pathLength="100"/>
+              </svg>
+            </button>
+            <div id="context-tip" role="tooltip" hidden>
+              <div class="context-heading"><strong>Contexte utilisé</strong><b id="context-percent"></b></div>
+              <div class="context-bar" aria-hidden="true"><i></i></div>
+              <div id="context-tokens"></div>
+              <div class="context-parts"><span id="context-input"></span><span id="context-output"></span></div>
+              <div id="context-source"></div>
+            </div>
           </div>
           <div class="model-group">
             <button id="model" title="Choisir le modèle" aria-controls="choices" aria-haspopup="listbox" aria-expanded="false">

@@ -15,9 +15,10 @@ function timeline() {
   }
 }
 
-test('Think et les outils partagent la chronologie, même sans résumé du modèle', () => {
+test('un effort ou un compteur seul ne crée aucune étape Think dans la chronologie', () => {
   const { events, tool, start } = timeline()
   const first = start('High')
+  first.preview('  \n ')
   first.finish()
   first.finish('completed', 75)
   tool()
@@ -25,11 +26,10 @@ test('Think et les outils partagent la chronologie, même sans résumé du modè
   second.preview('Résumé')
   second.finish('interrupted')
   const steps = [...new Map(events.map(step => [step.ordinal, step])).values()]
-  assert.deepEqual(steps.map(step => step.label), ['Think', 'read_file', 'Think'])
-  assert.equal(steps[0].tokens, 75)
-  assert.equal(steps[0].status, 'completed')
-  assert.equal(steps[2].detail, 'Résumé')
-  assert.equal(steps[2].status, 'interrupted')
+  assert.deepEqual(steps.map(step => step.label), ['read_file', 'Think'])
+  assert.equal(steps[0].ordinal, 0)
+  assert.equal(steps[1].detail, 'Résumé')
+  assert.equal(steps[1].status, 'interrupted')
 })
 
 test('sans effort ni signal du modèle, aucune étape Think n’est créée', () => {
@@ -38,6 +38,8 @@ test('sans effort ni signal du modèle, aucune étape Think n’est créée', ()
   assert.deepEqual(events, [])
   const think = start()
   think.preview()
+  assert.deepEqual(events, [])
+  think.preview('Résumé')
   assert.equal(events[0].status, 'running')
   think.finish('failed')
   assert.equal(events[1].status, 'failed')
