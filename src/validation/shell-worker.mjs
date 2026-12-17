@@ -6,6 +6,7 @@ import { createTwoFilesPatch } from 'diff'
 
 const base = '/project/'
 const original = workerData.files
+let previous = original
 const bash = new Bash({
   files: { ...original }, cwd: '/project',
   executionLimits: {
@@ -45,6 +46,28 @@ async function javascript(args) {
 }
 
 async function run(name, args) {
+  if (name === '__review__') {
+    const next = Object.create(null)
+    const changes = []
+    for (const rel of await files()) {
+      const path = base + rel
+      if (original[path] instanceof Uint8Array) continue
+      const bytes = await fs.readFileBuffer(path)
+      if (bytes.length > 2 * 1024 * 1024 || bytes.includes(0)) {
+        next[path] = undefined
+        continue
+      }
+      const after = Buffer.from(bytes).toString('utf8')
+      next[path] = after
+      const before = previous[path] ?? null
+      if (before !== after) changes.push({ path: rel, before, after })
+    }
+    for (const [path, before] of Object.entries(previous)) {
+      if (typeof before === 'string' && !(path in next)) changes.push({ path: path.slice(base.length), before, after: null })
+    }
+    previous = next
+    return { output: '', changes }
+  }
   if (name === 'run_command') {
     const command = args.command
     if (typeof command !== 'string' || !command.trim() || command.length > 16000) throw Error('Invalid command')

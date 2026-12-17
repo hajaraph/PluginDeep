@@ -59,6 +59,7 @@ details[open] summary::before { transform:rotate(45deg) translateY(-2px) }
 .gap { display:flex; align-items:center; gap:12px; color:var(--muted); font-size:.88em; height:32px }
 .gap::before,.gap::after { content:""; height:1px; background:var(--line); flex:1 }
 .hunk { font:var(--vscode-editor-font-size,13px)/1.74 var(--vscode-editor-font-family,Consolas,monospace); tab-size:4; scroll-margin-top:48px }
+pre.hunk { margin:0; padding:10px 16px; white-space:pre-wrap; overflow-wrap:anywhere }
 .edit,.context { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) }
 .context { grid-template-columns:repeat(2,var(--number) var(--sign) minmax(0,1fr)) }
 .edit > div { display:grid; grid-template-columns:var(--number) var(--sign) minmax(0,1fr) }

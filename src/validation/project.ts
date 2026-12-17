@@ -2,9 +2,10 @@ import { readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { resolveMention } from '../shared/composer.ts'
 import type { ImageAttachment } from '../types.ts'
+import type { TextChange } from '../agent/review.ts'
 
 export type Task = { program: string; args: string[] }
-export type Report = { output: string; failed?: boolean; screenshot?: string; image?: ImageAttachment }
+export type Report = { output: string; failed?: boolean; screenshot?: string; image?: ImageAttachment; changes?: TextChange[] }
 
 export async function inspectProject(root: string) {
   const names = new Set((await readdir(root, { withFileTypes: true })).filter(f => !f.isSymbolicLink()).map(f => f.name))

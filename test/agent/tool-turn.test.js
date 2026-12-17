@@ -2,6 +2,10 @@ const assert = require('node:assert/strict')
 const { test } = require('node:test')
 const { isProjectOverview, inspectionDefinitions, replyText, ToolProgress } = require('../../src/agent/tool-turn.ts')
 
+test('DSH garde les outils MCP pour une demande par nom de fonction', () => {
+  assert.equal(isProjectOverview('dsh', 'Analyse ce projet avec mcp__atlas__explore'), false)
+})
+
 const overview = 'analyse mon projet actuel et dis moi leur structure et ces fonction'
 
 test('DSH réserve la lecture seule aux présentations de projet en français ou anglais', () => {

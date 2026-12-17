@@ -4,7 +4,7 @@ const { mkdtemp, mkdir, rm, writeFile } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { createServer } = require('node:http')
 const { join } = require('node:path')
-const { McpClient, expandEnvVars, formatMcpResult, mcpFunctionName, parseMcpConfig, loadMcpServers, connectMcp, mcpTurn } = require('../../src/agent/mcp-client.ts')
+const { McpClient, expandEnvVars, formatMcpResult, mcpFunctionName, parseMcpConfig, loadMcpServers, connectMcp, mcpTurn, mentionsMcp } = require('../../src/agent/mcp-client.ts')
 
 test('parseMcpConfig accepte stdio et HTTP et ignore les serveurs désactivés', () => {
   const defs = parseMcpConfig({
@@ -56,8 +56,50 @@ test('le profil MCP et le projet approuvé déterminent les outils visibles', as
   assert.equal(closed, 2)
 })
 
+test('une configuration avec BOM distingue une panne de démarrage d’un serveur masqué', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'plugin-mcp-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const mcpServers = { atlas: { command: 'fake' }, private: { command: 'fake', exposure: 'hidden' } }
+  await writeFile(join(home, 'mcp.json'), '\uFEFF' + JSON.stringify({ mcpServers }))
+  const catalog = await connectMcp({ home, agentDir: home }, () => ({
+    start() { throw new Error('offline') },
+    close() {}
+  }))
+  assert.deepEqual(catalog.failed, ['atlas'])
+  const turn = mcpTurn(catalog, '')
+  assert.deepEqual(turn.defs.map(d => d.function.name), ['tool_search'])
+  assert.match(turn.search('atlas'), /indisponible.*atlas/)
+  assert.equal(turn.search('private'), 'Aucun outil MCP correspondant.')
+})
+
+test('les mentions de serveurs et de fonctions dépendent du catalogue du profil actif', () => {
+  const tool = { server: 'Atlas-Docs', toolName: 'inspect_repo', exposure: 'direct' }
+  const entries = new Map([['mcp__atlas_docs__inspect_repo', tool], ['secret', { server: 'private', exposure: 'hidden' }]])
+  for (const text of ['avec ATLAS-DOCS.', 'inspect_repo', 'mcp__atlas_docs__inspect_repo']) {
+    assert.ok(mentionsMcp({ entries }, text))
+  }
+  assert.equal(mentionsMcp({ entries }, 'private'), false)
+  assert.equal(mentionsMcp({ entries }, 'inspect_repository'), false)
+  assert.equal(mentionsMcp({ entries: new Map() }, 'avec Atlas-Docs'), false)
+})
+
+test('tool_search retrouve aussi les serveurs directs et les outils déjà exposés, sans doublons', () => {
+  const name = 'mcp__atlas__explore'
+  for (const exposure of ['direct', 'deferred']) {
+    const tool = { exposure, server: 'atlas', def: { function: { name } } }
+    const entries = new Map([[name, tool], ['hidden', { ...tool, exposure: 'hidden' }]])
+    const turn = mcpTurn({ entries, failed: ['other'] }, exposure === 'direct' ? '' : name)
+    assert.ok(turn.defs.some(def => def.function.name === 'tool_search'))
+    assert.equal(turn.search('AtLas'), name)
+    assert.equal(turn.search('atlas explore'), name)
+    assert.equal(turn.defs.filter(def => def.function.name === name).length, 1)
+    assert.match(turn.search('other'), /indisponible/)
+    assert.equal(turn.search('hidden'), 'Aucun outil MCP correspondant.')
+  }
+})
+
 test('mcpFunctionName nettoie et tronque les noms', () => {
-  assert.equal(mcpFunctionName('codegraph', 'codegraph_explore'), 'mcp__codegraph__codegraph_explore')
+  assert.equal(mcpFunctionName('atlas', 'atlas_explore'), 'mcp__atlas__atlas_explore')
   assert.equal(mcpFunctionName('mon serveur', 'outil/xyz'), 'mcp__mon_serveur__outil_xyz')
   assert.equal(mcpFunctionName('s', 't'.repeat(100)).length, 64)
 })

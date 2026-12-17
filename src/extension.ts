@@ -5,6 +5,8 @@ import { readFileSync } from 'node:fs'
 import { appendFile, mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
 import type { ApiMessage, ImageAttachment, UpstreamModel } from './types.ts'
 import { markdownFileLink, renderMarkdown } from './shared/markdown.ts'
+import { reviewHtml } from './shared/review.ts'
+import { TaskReview, reviewFile, reviewSummary, type FileReview } from './agent/review.ts'
 import { projectFiles, fileReference, folderReference, resolveFolderMention, resolveMention, type FileReference } from './shared/composer.ts'
 import { commandArgs, getShellContext } from './agent/native-shell.ts'
 import { FILE_TOOLS } from './agent/tool-schema.ts'
@@ -23,7 +25,7 @@ import { ModelCatalog } from './deepai/model-catalog.ts'
 import { CHECK_IN_MIN_INTERVAL_MS, DeepAIClient, defaultEffort, detectMachineFingerprint, effortsForModel, imagesSupported, isFreeModel } from './deepai/deepai-client.ts'
 import { compactionFor, loadDesktopSettings } from './config/desktop-settings.ts'
 import { DIRECT_MODES, loadPermissions, permissionMode, savePluginSettings, type DirectMode } from './config/plugin-settings.ts'
-import { connectMcp, mcpTurn, type McpConnection, type McpToolEntry } from './agent/mcp-client.ts'
+import { connectMcp, mcpTurn, mentionsMcp, type McpConnection, type McpToolEntry } from './agent/mcp-client.ts'
 import english from '../media/en.json'
 import { Sandbox } from './validation/sandbox.ts'
 import { ValidationCycle, inspectProject } from './validation/project.ts'
@@ -76,6 +78,7 @@ interface DirectSession {
   skillsCache?: Promise<SkillEntry[]>
   skillsKey?: string
   stepPaths?: Record<string, string>
+  reviews?: Map<string, FileReview[]>
 }
 interface FileIndex { cwd: string; time: number; paths: Promise<Set<string>>; folders?: Set<string> }
 interface DirectError extends Error { code?: string; status?: number; refreshAt?: Date }
@@ -152,6 +155,25 @@ export function activate(context: vscode.ExtensionContext): void {
 
   function post(message: unknown): void {
     view?.webview.postMessage(message)
+  }
+
+  function reviewCards(session: DirectSession) {
+    return Array.from(session.reviews ?? [], ([id, files]) => reviewSummary(id, files))
+  }
+
+  function showReview(runId: unknown, selected?: number) {
+    const files = typeof runId === 'string' ? directSession?.reviews?.get(runId) : undefined
+    if (!files?.length || (selected !== undefined && (!Number.isInteger(selected) || !files[selected]))) {
+      return post({ error: t('Les différences ne sont pas disponibles pour cette réponse.') })
+    }
+    const panel = window.createWebviewPanel('pluginDeep.review', 'PluginDeep · ' + t('Modifications'),
+      vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [media] })
+    const web = panel.webview
+    const asset = (name: string) => web.asWebviewUri(Uri.joinPath(media, name)).toString()
+    web.html = reviewHtml(files, {
+      locale, t, selected, style: asset('review.css'), script: asset('review.js'),
+      nonce: randomBytes(18).toString('hex'), csp: web.cspSource
+    })
   }
 
   function resetSandbox(): void {
@@ -968,8 +990,10 @@ export function activate(context: vscode.ExtensionContext): void {
     let finishReason = ''
     let repeatHint = ''
     let retriedToolText = false
+    const root = currentFolder()
+    const review = root ? new TaskReview(root) : undefined
+    let virtualChanges = false
     try {
-      const root = currentFolder()
       let profile = profileForModel(model)
       const isolated = Boolean(session.sandboxOnly)
       if (session.sandbox && session.sandbox.root !== root) resetSandbox()
@@ -990,9 +1014,11 @@ export function activate(context: vscode.ExtensionContext): void {
           ...(workspace.getConfiguration('pluginDeep').get('webSearch.enabled', true) ? [webSearchTool] : []),
           ...(native?.command ? [native.command] : []), ...(hasSkillTool ? [skillTool] : [])
         ]
-        const overview = Boolean(root && isProjectOverview(profile, request))
-        const entries = overview || isolated ? new Map<string, McpToolEntry>() : (await ensureMcpTools(root, profile)).entries
-        const mcp = mcpTurn({ entries }, request)
+        const empty = { entries: new Map<string, McpToolEntry>() }
+        const catalog = isolated ? empty : await ensureMcpTools(root, profile)
+        const overview = Boolean(root && isProjectOverview(profile, request) && !mentionsMcp(catalog, request))
+        const available = overview ? empty : catalog
+        const mcp = mcpTurn(available, request)
         const guidance = []
         if (overview) guidance.push('For this read-only overview, use list_files once, then inspect relevant files with read_file or search. Explain the structure and responsibilities in chat. Stop when you have enough evidence.')
         if (isolated) {
@@ -1002,7 +1028,7 @@ export function activate(context: vscode.ExtensionContext): void {
           if (native?.guidance) guidance.push(native.guidance)
         }
         const system = await agentSystemPrompt(root, guidance.join('\n'), isolated ? [] : skills, profile)
-        return { defs: overview ? inspectionDefinitions(localDefs) : localDefs, entries, mcp, system }
+        return { defs: overview ? inspectionDefinitions(localDefs) : localDefs, entries: available.entries, mcp, system }
       }
       let request = pausedPrompt ? pausedPrompt + '\n' + text : text
       let turn = await prepareTools(request)
@@ -1192,6 +1218,7 @@ export function activate(context: vscode.ExtensionContext): void {
             if (isolated || validationNames.has(call.name)) {
               if (!root) throw new Error('Workspace unavailable')
               const box = usesSandbox(call.name, isolated) ? session.sandbox ??= new Sandbox(root) : undefined
+              if (box && ['run_command', 'write_file', 'edit_file'].includes(call.name)) virtualChanges = true
               const report = await validate(call.name, args, root, abortController.signal, box)
               content = report.output
               if (report.failed) status = 'failed'
@@ -1217,6 +1244,9 @@ export function activate(context: vscode.ExtensionContext): void {
               try { content = await remote.run(args, session.abort.signal) }
               catch { content = 'Erreur MCP : appel impossible sur ' + call.name }
             } else {
+              if (call.name === 'edit_file' || call.name === 'write_file') await review?.watchFile(args.path)
+              if (call.name === 'run_host_command') await review?.watchCommand(abortController.signal)
+              abortController.signal.throwIfAborted()
               content = root ? await executeTool(call.name, args, root, abortController.signal, skills, image => { extra.image = image }) : 'Erreur : aucun workspace ouvert.'
             }
             if (call.name === 'run_command' || call.name === 'run_host_command') {
@@ -1307,6 +1337,21 @@ export function activate(context: vscode.ExtensionContext): void {
     } finally {
       for (const shot of browserShots) delete shot.images
     }
+    if (session !== directSession) return
+    const files: FileReview[] = []
+    try {
+      if (review) files.push(...await review.finish())
+      if (virtualChanges && session.sandbox) {
+        const report = await session.sandbox.execute('__review__', {}, AbortSignal.timeout(10000))
+        for (const change of report.changes ?? []) {
+          const file = reviewFile(change, true)
+          if (file) files.push(file)
+        }
+      }
+    } catch {
+      if (session === directSession && !abortController.signal.aborted) post({ error: t('Impossible de mémoriser les modifications.') })
+    }
+    if (files.length) (session.reviews ??= new Map()).set(turnId, files)
     return finishTurn(session, turnId, turnStart, failure)
   }
 
@@ -1320,8 +1365,10 @@ export function activate(context: vscode.ExtensionContext): void {
     session.abort = undefined
     const resume = session.resumeAfterPause
     session.resumeAfterPause = undefined
-    if (failure) post({ reset: true, error: failure, state: directState(), messages: session.rows })
-    else post({ state: directState(), durations: [[turnId, Date.now() - turnStart]] })
+    const files = session.reviews?.get(turnId)
+    if (failure) post({ reset: true, error: failure, state: directState(), messages: session.rows, summaries: reviewCards(session) })
+    else post({ state: directState(), durations: [[turnId, Date.now() - turnStart]],
+      summaries: files ? [reviewSummary(turnId, files)] : undefined })
     if (session.taskPaused && resume) {
       session.pendingQueue.unshift(resume)
       return sendQueued(session)
@@ -1360,7 +1407,7 @@ export function activate(context: vscode.ExtensionContext): void {
         if (directSession?.model) {
           commands.executeCommand('setContext', 'pluginDeep.open', true)
           void watchTheos()
-          return post({ reset: true, connection: 'online', state: directState(), messages: directSession.rows || [] })
+          return post({ reset: true, connection: 'online', state: directState(), messages: directSession.rows || [], summaries: reviewCards(directSession) })
         }
         if (!account) {
           return post({ connection: 'offline', error: t('Connectez-vous à DeepAI pour commencer.') })
@@ -1469,6 +1516,8 @@ export function activate(context: vscode.ExtensionContext): void {
         }
         return post({ blockDone: data.type, id: data.id, index: data.index })
       }
+      case 'viewChanges': return showReview(data.text)
+      case 'openChange': return showReview(data.text, data.index)
       case 'openStep': {
         const rel = typeof data.id === 'string' ? directSession?.stepPaths?.[data.id] : undefined
         const cwd = currentFolder()

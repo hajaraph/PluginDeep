@@ -201,7 +201,14 @@ function updateActivity() {
     thinking ? t('Réflexion en cours') : executing ? t('Exécution en cours') : streaming ? t('Réponse en cours') :
       phase[state.phase] || t('En attente de ') + (state.activeModel || 'DeepAI')
   const line = $('#phase')
-  if (line.textContent !== status) line.textContent = line.title = status
+  const responding = Boolean(streaming && !state.pending && !compact && !thinking && !executing)
+  if (responding !== line.classList.contains('responding') || line.getAttribute('aria-label') !== status) {
+    line.classList.toggle('responding', responding)
+    line.setAttribute('aria-label', status)
+    if (responding) {
+      line.replaceChildren(...Array.from({ length: 5 }, () => document.createElement('i')))
+    } else line.textContent = status
+  }
 }
 
 function update() {
@@ -1036,6 +1043,7 @@ function changeCard({ runId, files, canView, canUndo }) {
   card.querySelector('strong').textContent = t(files.length === 1 ? '1 fichier modifié' : '{n} fichiers modifiés').replace('{n}', files.length)
   card.querySelector('.changes-count').append(fileStats(files))
   const undo = card.querySelector('.undo')
+  undo.hidden = !canUndo
   undo.textContent = t('Annuler')
   undo.dataset.available = String(canUndo)
   undo.onclick = () => post('undoChanges', runId)
@@ -1047,7 +1055,7 @@ function changeCard({ runId, files, canView, canUndo }) {
   files.forEach((file, index) => {
     const button = document.createElement('button')
     const label = document.createElement('span')
-    label.textContent = file.path
+    label.textContent = (file.virtual ? 'Sandbox · ' : '') + file.path
     button.title = file.path
     button.append(label, fileStats([file]))
     button.onclick = () => vscode.postMessage({ type: 'openChange', text: runId, index })

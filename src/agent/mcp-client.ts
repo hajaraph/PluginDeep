@@ -29,6 +29,7 @@ export interface McpToolEntry {
   def: ToolDefinition
   exposure: string
   server?: string
+  toolName?: string
   description?: string
   run(args: Record<string, unknown>, signal?: AbortSignal): Promise<string> | string
 }
@@ -92,7 +93,7 @@ async function loadMcpServers({ cwd, profile = 'pi', trusted = false, home = hom
   const merged = new Map<string, JsonObject>()
   for (const file of files) {
     let raw
-    try { raw = JSON.parse(await readFile(file, 'utf8')) } catch { continue }
+    try { raw = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, '')) } catch { continue }
     const servers = isRecord(raw) && isRecord(raw.mcpServers) ? raw.mcpServers : {}
     for (const [name, entry] of Object.entries(servers)) {
       if (!isRecord(entry)) continue
@@ -245,7 +246,7 @@ async function connectMcp(options: McpOptions, createClient: (def: McpServerDefi
   }))
   for (const [i, result] of results.entries()) {
     if (result.status === 'rejected') {
-      failed.push(defs[i].name)
+      if (defs[i].exposure !== 'hidden') failed.push(defs[i].name)
       continue
     }
     const { def, client, tools } = result.value
@@ -260,7 +261,7 @@ async function connectMcp(options: McpOptions, createClient: (def: McpServerDefi
       }
       entries.set(name, {
         def: definition(name, (tool.description || tool.name) + ' (MCP ' + def.name + ')', tool.inputSchema),
-        exposure, server: def.name, description: def.description,
+        exposure, server: def.name, toolName: tool.name, description: def.description,
         run: (args, signal) => client.callTool(tool.name, args, signal)
       })
     }
@@ -286,33 +287,51 @@ async function connectMcp(options: McpOptions, createClient: (def: McpServerDefi
   return { entries, failed, close: () => Promise.allSettled([...clients].map(client => client.close())) }
 }
 
-function mcpTurn({ entries }: Pick<McpConnection, 'entries'>, text: string): { defs: ToolDefinition[]; search(query: unknown): string } {
+type McpCatalog = Pick<McpConnection, 'entries'> & { failed?: string[] }
+
+export function mentionsMcp({ entries, failed = [] }: McpCatalog, text: string): boolean {
+  const normalize = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}_]+/gu, ' ').trim()
+  const request = ' ' + normalize(text) + ' '
+  const mentioned = (value?: string) => Boolean(value && request.includes(' ' + normalize(value) + ' '))
+  for (const [name, tool] of entries) {
+    if (tool.exposure !== 'hidden' && (mentioned(name) || mentioned(tool.server) || mentioned(tool.toolName))) return true
+  }
+  return failed.some(mentioned)
+}
+
+function mcpTurn({ entries, failed = [] }: McpCatalog, text: string): { defs: ToolDefinition[]; search(query: unknown): string } {
   const defs: ToolDefinition[] = []
-  const deferred = new Map<string, McpToolEntry>()
+  const visible = new Map<string, McpToolEntry>()
   const servers = new Set<string>()
   for (const [name, tool] of entries) {
+    if (tool.exposure === 'hidden') continue
     if (tool.exposure === 'direct' || text.includes(name)) defs.push(tool.def)
-    else {
-      deferred.set(name, tool)
-      servers.add(tool.server + (tool.description ? ' (' + tool.description + ')' : ''))
-    }
+    visible.set(name, tool)
+    if (tool.server) servers.add(tool.server + (tool.description ? ' (' + tool.description + ')' : ''))
   }
-  if (deferred.size) {
+  if (visible.size || failed.length) {
     defs.push(definition('tool_search',
-      'Find MCP tools by name or keyword and enable matching tools for the next call. Servers: ' + [...servers].join(', '),
+      'Find connected MCP tools by server, name or keyword, including already active tools. Matching tools become callable on the next call. MCP servers are not sandbox commands. Servers: ' + [...servers].join(', '),
       { type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false }))
   }
   function search(query: unknown): string {
     const terms = typeof query === 'string' ? query.toLowerCase().trim().split(/\s+/).filter(Boolean) : []
     if (!terms.length) return 'Indiquez un nom ou un mot-clé.'
-    const matches = []
-    for (const [name, tool] of deferred) {
-      const description = [name, tool.def.function.description, tool.description].join(' ').toLowerCase()
-      if (!terms.every(word => description.includes(word))) continue
-      if (!defs.includes(tool.def)) defs.push(tool.def)
-      matches.push(name)
-      if (matches.length >= 8) break
+    const matching = (value: string) => terms.every(word => value.toLowerCase().includes(word))
+    const names = []
+    const descriptions = []
+    for (const [name, tool] of visible) {
+      const label = [tool.server, tool.toolName, name].join(' ')
+      if (matching(label)) names.push(name)
+      else if (matching([label, tool.def.function.description, tool.description].join(' '))) descriptions.push(name)
     }
+    const matches = [...names, ...descriptions].slice(0, 8)
+    for (const name of matches) {
+      const tool = visible.get(name)!
+      if (!defs.includes(tool.def)) defs.push(tool.def)
+    }
+    const unavailable = failed.filter(matching)
+    if (unavailable.length) matches.push('Serveur MCP configuré mais indisponible : ' + unavailable.join(', '))
     return matches.join('\n') || 'Aucun outil MCP correspondant.'
   }
   return { defs, search }
