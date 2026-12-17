@@ -20,7 +20,7 @@ import { contextReading, tokenUsage, SUMMARY_PREFIX, piSessionsDir, parsePiSessi
 import { profileForModel, loadAgentsContext, loadSkills, skillCatalog, expandSkillMentions, skillTool, loadSkillBlock, type Profile, type SkillEntry } from './agent/agent-context.ts'
 import { formatSelection } from './shared/helpers.ts'
 import { DEEPAI_SECRET_KEY, parseAccount, startDeepAISignIn, type DeepAIAccount, type SignInSession } from './deepai/deepai-auth.ts'
-import { thinkActivity } from './agent/think-activity.ts'
+import { thinkActivity, type ThinkStep } from './agent/think-activity.ts'
 import { ModelCatalog } from './deepai/model-catalog.ts'
 import { CHECK_IN_MIN_INTERVAL_MS, DeepAIClient, defaultEffort, detectMachineFingerprint, effortsForModel, imagesSupported, isFreeModel } from './deepai/deepai-client.ts'
 import { compactionFor, loadDesktopSettings } from './config/desktop-settings.ts'
@@ -43,7 +43,13 @@ interface MessageRow {
   images?: Array<{ id: string; name: string }>
 }
 interface QueueItem { id: string; text: string; image?: ImageAttachment }
+interface ThreadInfo { id: string; title: string; updatedAt: string }
+interface HistoryItem extends ThreadInfo { selected: boolean; busy: boolean; pending: boolean }
 interface DirectSession {
+  thread?: ThreadInfo & { root?: string }
+  activities?: Map<string, ToolActivity | ThinkStep>
+  durations?: Map<string, number>
+  failure?: string
   sandbox?: Sandbox
   sandboxOnly?: boolean
   pending?: boolean
@@ -137,6 +143,7 @@ export function activate(context: vscode.ExtensionContext): void {
   let theosTimer: ReturnType<typeof setTimeout> | undefined
   let modelCatalog: InstanceType<typeof ModelCatalog> | undefined
   let directSession: DirectSession | undefined
+  const background = new Set<DirectSession>()
   let directOutput: vscode.OutputChannel | undefined
   let fileIndex: FileIndex | undefined
   const mcpCatalogs = new Map<string, Promise<McpConnection>>()
@@ -146,7 +153,9 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(workspace.onDidSaveTextDocument(document => {
     const name = basename(document.uri.fsPath)
     if (name === 'mcp.json') void closeAllMcp()
-    if (directSession && name.endsWith('.md')) directSession.skillsCache = undefined
+    if (name.endsWith('.md')) {
+      for (const session of openSessions()) session.skillsCache = undefined
+    }
   }))
 
   function register<Args extends unknown[]>(id: string, action: (...args: Args) => unknown): void {
@@ -155,6 +164,41 @@ export function activate(context: vscode.ExtensionContext): void {
 
   function post(message: unknown): void {
     view?.webview.postMessage(message)
+  }
+
+  function openSessions(): DirectSession[] {
+    return directSession ? [directSession, ...background] : [...background]
+  }
+
+  function isOpen(session: DirectSession): boolean {
+    return session === directSession || background.has(session)
+  }
+
+  function postTo(session: DirectSession, message: object): void {
+    if (session === directSession) post(message)
+  }
+
+  function updateSession(session: DirectSession, changes: object = {}): void {
+    if (session === directSession) post({ ...changes, state: directState() })
+  }
+
+  function recordActivity(session: DirectSession, step: ToolActivity | ThinkStep): void {
+    (session.activities ??= new Map()).set(step.id, step)
+    postTo(session, { activities: [step] })
+  }
+
+  function historyActivity(session: DirectSession): void {
+    if (!session.thread || !isOpen(session)) return
+    post({ historyActivity: { id: session.thread.id, busy: session.busy, pending: Boolean(session.approval) } })
+  }
+
+  function showSession(session: DirectSession): void {
+    if (session !== directSession) return
+    updateSession(session, {
+      reset: true, connection: 'online', messages: session.rows, summaries: reviewCards(session),
+      activities: Array.from(session.activities?.values() ?? []), durations: Array.from(session.durations ?? []),
+      error: session.failure
+    })
   }
 
   function reviewCards(session: DirectSession) {
@@ -176,17 +220,25 @@ export function activate(context: vscode.ExtensionContext): void {
     })
   }
 
-  function resetSandbox(): void {
-    if (!directSession?.sandbox) return
-    directSession.sandbox.dispose()
-    directSession.sandbox = undefined
+  function resetSandbox(session: DirectSession): void {
+    session.sandbox?.dispose()
+    session.sandbox = undefined
+  }
+
+  function closeSessions(): void {
+    const sessions = openSessions()
+    background.clear()
+    directSession = undefined
+    clearTimeout(theosTimer)
+    for (const session of sessions) {
+      session.abort?.abort()
+      resetSandbox(session)
+    }
   }
 
   function disconnect(): void {
-    resetSandbox()
-    clearTimeout(theosTimer)
+    closeSessions()
     generation++
-    directSession?.abort?.abort()
     commands.executeCommand('setContext', 'pluginDeep.open', false)
   }
 
@@ -321,10 +373,7 @@ export function activate(context: vscode.ExtensionContext): void {
   }
 
   function clearDirectAccount(): void {
-    resetSandbox()
-    clearTimeout(theosTimer)
-    directSession?.abort?.abort()
-    directSession = undefined
+    closeSessions()
     directClient?.setApiKey('')
     directClient = undefined
     modelCatalog = undefined
@@ -559,14 +608,25 @@ export function activate(context: vscode.ExtensionContext): void {
       .catch(() => { if (session.piFile === file) session.piFile = undefined })
   }
 
-  async function piEnsureSession(session: DirectSession, root: string | undefined): Promise<void> {
-    if (!root || !session.model || session.piFile) return
+  async function piEnsureSession(session: DirectSession, root: string | undefined, text: string): Promise<void> {
+    if (!session.model) return
+    const stamp = new Date().toISOString()
+    if (session.thread) {
+      session.thread.updatedAt = stamp
+      historyActivity(session)
+      return
+    }
+    // Le fil doit être accessible dès l'envoi, même avant la première écriture sur disque.
+    const id = newSessionId()
+    const name = stamp.replaceAll(':', '-') + '_' + id + '.jsonl'
+    session.thread = { root, id: name, title: titleFromContent(text) || t('Nouvelle conversation'), updatedAt: stamp }
+    historyActivity(session)
+    if (!root) return
     try {
       const dir = piSessionsDir(root)
       await mkdir(dir, { recursive: true })
-      const id = newSessionId()
-      const stamp = new Date().toISOString()
-      const file = join(dir, stamp.replaceAll(':', '-') + '_' + id + '.jsonl')
+      if (!isOpen(session)) return
+      const file = join(dir, name)
       await writeFile(file, JSON.stringify(sessionHeader(id, root, stamp)) + '\n', 'utf8')
       session.piFile = file
       session.piLastId = undefined
@@ -615,6 +675,9 @@ export function activate(context: vscode.ExtensionContext): void {
       })
     }
     session.piFile = join(dir, name)
+    const first = session.rows.find(row => row.role === 'user')
+    session.thread = { root: cwd, id: name, title: titleFromContent(first?.text) || t('Nouvelle conversation'),
+      updatedAt: (await stat(session.piFile)).mtime.toISOString() }
     session.piLastId = parsed.lastId
     session.piMessageIds = parsed.messageIds
     session.lastUsage = parsed.lastUsage
@@ -635,28 +698,36 @@ export function activate(context: vscode.ExtensionContext): void {
     } catch { /* aucune session pi lisible : on repart de zéro */ }
   }
 
-  async function listPiSessions(cwd: string | undefined): Promise<Array<{ id: string; title: string; updatedAt: string; selected: boolean; busy: boolean }>> {
-    if (!cwd) return []
-    const dir = piSessionsDir(cwd)
+  function findThread(cwd: string | undefined, id: string): DirectSession | undefined {
+    return openSessions().find(session => session.thread?.id === id && sameCwd(session.thread.root, cwd))
+  }
+
+  async function listPiSessions(cwd: string | undefined): Promise<HistoryItem[]> {
+    const dir = cwd ? piSessionsDir(cwd) : undefined
     let names: string[] = []
-    try { names = (await readdir(dir)).filter((name: string) => name.endsWith('.jsonl')) } catch { return [] }
-    const threads: Array<{ id: string; title: string; updatedAt: string; selected: boolean; busy: boolean }> = []
+    if (dir) names = await readdir(dir).then(files => files.filter(name => name.endsWith('.jsonl')), () => [])
+    const threads = new Map<string, HistoryItem>()
     for (const name of names) {
+      if (!dir || findThread(cwd, name)) continue
       try {
         const parsed = parsePiSession(await readFile(join(dir, name), 'utf8'))
         if (!parsed || !sameCwd(parsed.cwd, cwd)) continue
         const firstUser = parsed.messages.find(message => message.role === 'user')
         const file = join(dir, name)
-        threads.push({
+        threads.set(name, {
           id: name,
           title: titleFromContent(firstUser?.displayText ?? firstUser?.content) || t('Nouvelle conversation'),
           updatedAt: (await stat(file)).mtime.toISOString(),
-          selected: directSession?.piFile === file,
-          busy: Boolean(directSession?.busy && directSession?.piFile === file)
+          selected: false, busy: false, pending: false
         })
       } catch { /* session illisible ignorée */ }
     }
-    return threads.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    for (const session of openSessions()) {
+      if (!session.thread || !sameCwd(session.thread.root, cwd)) continue
+      const { id, title, updatedAt } = session.thread
+      threads.set(id, { id, title, updatedAt, selected: session === directSession, busy: session.busy, pending: Boolean(session.approval) })
+    }
+    return [...threads.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   }
 
   type DesktopSettings = Awaited<ReturnType<typeof loadDesktopSettings>>
@@ -723,8 +794,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const { mode, sandboxOnly } = await loadPermissions()
     if (clientInstance !== directClient) return
     await commands.executeCommand('pluginDeep.chat.focus')
-    disconnect()
-    const id = generation
+    const id = ++generation
     post({ connection: 'connecting' })
     let models
     try {
@@ -749,7 +819,7 @@ export function activate(context: vscode.ExtensionContext): void {
     if (generation !== id || clientInstance !== directClient) return
     if (!sandboxOnly) void ensureMcpTools(currentFolder(), profileForModel(directSession.model))
     commands.executeCommand('setContext', 'pluginDeep.open', true)
-    post({ reset: true, connection: 'online', state: directState(), messages: directSession.rows })
+    showSession(directSession)
     void watchTheos()
   }
 
@@ -827,7 +897,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   async function approveTool(session: DirectSession, name: string, args: ToolArguments): Promise<boolean> {
     const signal = session.abort?.signal
-    if (session !== directSession || !signal || signal.aborted || session.approval) return false
+    if (!isOpen(session) || !signal || signal.aborted || session.approval) return false
     const decision = toolPolicy(name, session.mode, session.sandboxOnly)
     if (decision !== 'ask') return decision === 'allow'
     if (!view) return false
@@ -839,11 +909,13 @@ export function activate(context: vscode.ExtensionContext): void {
         signal.removeEventListener('abort', cancel)
         session.approval = undefined
         resolve(allow && session === directSession && !signal.aborted)
-        if (session === directSession) post({ state: directState() })
+        historyActivity(session)
+        updateSession(session)
       }
       session.approval = { request, decide }
       signal.addEventListener('abort', cancel, { once: true })
-      post({ state: directState() })
+      historyActivity(session)
+      updateSession(session)
     })
   }
 
@@ -851,7 +923,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const client = directClient
     const model = session.model
     const signal = session.abort?.signal
-    if (!client || !model || !signal || signal.aborted || session !== directSession) return
+    if (!client || !model || !signal || signal.aborted || !isOpen(session)) return
     const manual = session.compactRequested
     session.compactRequested = false
     if (!manual && session.compactionFailed) return
@@ -861,16 +933,16 @@ export function activate(context: vscode.ExtensionContext): void {
     const used = projectedUsage(history, session.lastUsage?.used, overhead)
     const plan = planCompaction(history, limits, used, manual)
     if (!plan) {
-      if (manual) post({ compactNotice: t('Aucun ancien échange à compacter.'), state: directState() })
+      if (manual) updateSession(session, { compactNotice: t('Aucun ancien échange à compacter.') })
       return
     }
     try {
       const { split, pinned } = plan
       const result = await summarizeHistory(client, model, history.slice(0, split), signal, step => {
         session.compacting = step
-        post({ state: directState() })
+        updateSession(session)
       })
-      if (session !== directSession || signal.aborted) return
+      if (!isOpen(session) || signal.aborted) return
       const { summary, readFiles, modifiedFiles } = result
       const kept = history.slice(split)
       const ids = session.piMessageIds || []
@@ -898,34 +970,35 @@ export function activate(context: vscode.ExtensionContext): void {
         model: model.name || model.id
       }
       session.rows.push(row)
-      if (session === directSession) post({ messages: [row], compactNotice: '' })
+      postTo(session, { messages: [row], compactNotice: '' })
     } catch {
-      if (session !== directSession || signal.aborted) return
+      if (!isOpen(session) || signal.aborted) return
       // Un seul essai automatique par tâche en cas d’échec, pour éviter les appels payants en boucle.
       session.compactionFailed = true
-      post({ compactNotice: t('Échec de la compaction. Historique conservé. Réessayez avec /compact.') })
+      postTo(session, { compactNotice: t('Échec de la compaction. Historique conservé. Réessayez avec /compact.') })
     } finally {
       session.compacting = undefined
-      if (session === directSession) post({ state: directState() })
+      updateSession(session)
     }
   }
 
   async function requestCompaction(session: DirectSession, sent = false): Promise<void> {
     if (!session.model || !directClient || !session.models.includes(session.model)) {
-      return post({ error: t('Choisissez un modèle.'), state: directState() })
+      return updateSession(session, { error: t('Choisissez un modèle.') })
     }
     if (!session.compacting) session.compactRequested = true
-    if (session.busy) return post({ sent, state: directState() })
+    if (session.busy) return updateSession(session, { sent })
     const turnId = randomBytes(16).toString('hex')
     const started = Date.now()
     session.turnId = turnId
     session.busy = true
     session.abort = new AbortController()
-    post({ sent, state: directState() })
+    historyActivity(session)
+    updateSession(session, { sent })
     try {
       await maybeCompact(session)
     } finally {
-      if (session === directSession) await finishTurn(session, turnId, started)
+      if (isOpen(session)) await finishTurn(session, turnId, started)
     }
   }
 
@@ -938,7 +1011,7 @@ export function activate(context: vscode.ExtensionContext): void {
     if (image && !imagesSupported(model)) return t('Ce modèle ne lit pas les images. Choisissez un modèle multimodal ou retirez l’image.')
   }
 
-  function addUserMessage(session: DirectSession, text: string, content: string, image?: ImageAttachment, sent = false): void {
+  function addUserMessage(session: DirectSession, text: string, content: string, image?: ImageAttachment): void {
     const id = randomBytes(16).toString('hex')
     const row: MessageRow = {
       id, runId: session.turnId, role: 'user', text,
@@ -953,26 +1026,26 @@ export function activate(context: vscode.ExtensionContext): void {
     session.rows.push(row)
     session.history.push(message)
     if (session.piFile) piAppendEntry(session, piUserEntry(session.piLastId, content, message.images, text))
-    post({ sent, state: directState(), messages: [row] })
+    updateSession(session, { messages: [row] })
   }
 
   async function sendQueued(session: DirectSession, index = 0): Promise<void> {
     const item = session.pendingQueue[index]
-    if (!item || session !== directSession) return
-    return directSend(item.text, item.image, index)
+    if (!item || !isOpen(session)) return
+    return directSend(session, item.text, item.image, index)
   }
 
-  async function directSend(text: string, image?: ImageAttachment, queueIndex?: number): Promise<void> {
-    const session = directSession
-    if (!session?.model || session.busy || (!text && !image) || !directClient) return
+  async function directSend(session: DirectSession, text: string, image?: ImageAttachment, queueIndex?: number): Promise<void> {
+    if (!session.model || !isOpen(session) || session.busy || (!text && !image) || !directClient) return
     let model: UpstreamModel = session.model
     const client = directClient
-    if (!session.models.includes(model)) return post({ error: t('Le modèle actif a été retiré du catalogue. Choisissez un autre modèle.') })
+    if (!session.models.includes(model)) return postTo(session, { error: t('Le modèle actif a été retiré du catalogue. Choisissez un autre modèle.') })
     const error = imageError(model, image)
-    if (error) return post({ error, state: directState() })
+    if (error) return updateSession(session, { error })
     if (queueIndex !== undefined) session.pendingQueue.splice(queueIndex, 1)
     const pausedPrompt = session.taskPaused ? session.rows.filter(row => row.role === 'user').at(-1)?.text : undefined
     session.busy = true
+    session.failure = undefined
     session.compactionFailed = false
     session.taskPaused = false
     const abortController = new AbortController()
@@ -980,6 +1053,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const turnId = randomBytes(16).toString('hex')
     session.turnId = turnId
     const turnStart = Date.now()
+    updateSession(session, { sent: queueIndex === undefined })
     let failure: string | undefined
     let lastRow: MessageRow | undefined
     const browserShots: ApiMessage[] = []
@@ -990,22 +1064,21 @@ export function activate(context: vscode.ExtensionContext): void {
     let finishReason = ''
     let repeatHint = ''
     let retriedToolText = false
-    const root = currentFolder()
+    const root = session.thread ? session.thread.root : currentFolder()
     const review = root ? new TaskReview(root) : undefined
     let virtualChanges = false
     try {
       let profile = profileForModel(model)
       const isolated = Boolean(session.sandboxOnly)
-      if (session.sandbox && session.sandbox.root !== root) resetSandbox()
+      await piEnsureSession(session, root, text)
+      if (!isOpen(session)) return
       const checks = new ValidationCycle()
       const autoCheck = !isolated && workspace.getConfiguration('pluginDeep').get('validation.afterEdits', true)
       let progress = new ToolProgress(profile)
       let skills = await sessionSkills(session, root, profile)
       const userText = await expandSkillMentions(skills, text, profile)
-      if (session !== directSession) return
-      await piEnsureSession(session, root)
-      if (session !== directSession) return
-      addUserMessage(session, text, userText, image, queueIndex === undefined)
+      if (!isOpen(session)) return
+      addUserMessage(session, text, userText, image)
       const native = root && !isolated ? await getShellContext() : undefined
       const prepareTools = async (request: string) => {
         const hasSkillTool = profile === 'dsh' && skills.some(skill => !skill.manual)
@@ -1032,7 +1105,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       let request = pausedPrompt ? pausedPrompt + '\n' + text : text
       let turn = await prepareTools(request)
-      while (session === directSession) {
+      while (isOpen(session)) {
         if (abortController.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' })
         // Le modèle précédent a fini son lot d'outils. On conserve le fil et la sandbox.
         const switched = Boolean(session.nextModel)
@@ -1041,7 +1114,7 @@ export function activate(context: vscode.ExtensionContext): void {
           model = session.model!
           profile = profileForModel(model)
           skills = await sessionSkills(session, root, profile)
-          if (session !== directSession) return
+          if (!isOpen(session)) return
           if (session.nextModel || abortController.signal.aborted) continue
         }
         let steered = false
@@ -1051,7 +1124,7 @@ export function activate(context: vscode.ExtensionContext): void {
             session.pendingQueue.push(steer)
           } else {
             const expanded = await expandSkillMentions(skills, steer.text, profile)
-            if (session !== directSession) return
+            if (!isOpen(session)) return
             if (abortController.signal.aborted) break
             steered = true
             request += '\n' + steer.text
@@ -1066,13 +1139,13 @@ export function activate(context: vscode.ExtensionContext): void {
           repeatHint = ''
           retriedToolText = false
           if (steered && (!stepLimit || toolCount < stepLimit)) finishReason = ''
-          if (session !== directSession) return
+          if (!isOpen(session)) return
           if (session.nextModel || session.steers?.length || abortController.signal.aborted) continue
         }
         const tools = finishReason ? [] : [...turn.defs, ...turn.mcp.defs]
         const overhead = session.lastUsage ? 0 : Buffer.byteLength(turn.system) + Buffer.byteLength(JSON.stringify(tools))
         await maybeCompact(session, overhead)
-        if (session !== directSession) return
+        if (!isOpen(session)) return
         if (session.nextModel || session.steers?.length || abortController.signal.aborted) continue
         const assistantId = randomBytes(16).toString('hex')
         const assistantRow: MessageRow = {
@@ -1081,7 +1154,7 @@ export function activate(context: vscode.ExtensionContext): void {
         }
         session.rows.push(assistantRow)
         lastRow = assistantRow
-        post({ state: directState(), messages: [assistantRow] })
+        updateSession(session, { messages: [assistantRow] })
         let output = ''
         let last = 0
         const effort = session.effortId
@@ -1089,7 +1162,7 @@ export function activate(context: vscode.ExtensionContext): void {
           id: assistantId + ':reasoning', runId: turnId,
           effort: effort !== 'off' ? effortsForModel(model).find(level => level.id === effort)?.label : undefined,
           nextOrdinal: () => stepOrdinal++,
-          emit: step => post({ activities: [step] })
+          emit: step => recordActivity(session, step)
         })
         finishThink = think.finish
         const system = finishReason
@@ -1102,7 +1175,7 @@ export function activate(context: vscode.ExtensionContext): void {
           onReasoning: think.preview,
           onToolCall: () => think.finish(),
           onText: delta => {
-            if (session !== directSession) return
+            if (!isOpen(session)) return
             think.finish()
             output += delta
             const now = Date.now()
@@ -1112,11 +1185,11 @@ export function activate(context: vscode.ExtensionContext): void {
               last = now
               assistantRow.text = visible
               assistantRow.markdownHtml = renderMarkdown(visible, session.blocks, assistantId, true)
-              post({ messages: [{ ...assistantRow }] })
+              postTo(session, { messages: [{ ...assistantRow }] })
             }
           }
         })
-        if (session !== directSession) return
+        if (!isOpen(session)) return
         const visible = replyText(profile, result.text || output)
         output = visible ?? ''
         const usage = tokenUsage(result.usage || {})
@@ -1129,7 +1202,7 @@ export function activate(context: vscode.ExtensionContext): void {
           retriedToolText = true
           finishReason = t('Le modèle a renvoyé un appel d’outil en texte brut. Aucune commande n’a été exécutée à partir de ce texte.')
           assistantRow.streaming = false
-          post({ messages: [{ ...assistantRow }] })
+          postTo(session, { messages: [{ ...assistantRow }] })
           continue
         }
         if (finishReason && !output.trim()) output = finishReason
@@ -1139,7 +1212,7 @@ export function activate(context: vscode.ExtensionContext): void {
             : t('Réponse interrompue par le filtre du fournisseur.')
           output = [output, notice].filter(Boolean).join('\n\n')
         }
-        post({ state: directState() })
+        updateSession(session)
         assistantRow.text = output
         assistantRow.markdownHtml = renderMarkdown(output, session.blocks, assistantId, false)
         assistantRow.streaming = false
@@ -1154,7 +1227,7 @@ export function activate(context: vscode.ExtensionContext): void {
               stopReason: incomplete ? (result.finish === 'length' ? 'length' : 'error') : 'stop'
             }))
           }
-          post({ messages: [{ ...assistantRow }] })
+          postTo(session, { messages: [{ ...assistantRow }] })
           if (session.steers?.some(item => !item.image || imagesSupported(session.nextModel?.model ?? model))) continue
           break
         }
@@ -1174,7 +1247,7 @@ export function activate(context: vscode.ExtensionContext): void {
           }))
         }
         for (let i = 0; i < calls.length; i++) {
-          if (session !== directSession) return
+          if (!isOpen(session)) return
           const call = calls[i]
           const parsed = normalizeArgs(call.name, JSON.parse(call.arguments || '{}'))
           const args: ToolArguments = call.name === 'run_host_command' && native
@@ -1192,7 +1265,7 @@ export function activate(context: vscode.ExtensionContext): void {
           if (step.type === 'file_change' && typeof args.path === 'string') {
             (session.stepPaths ||= {})[step.id] = step.detail || args.path
           }
-          post({ activities: [{ ...step, status: 'running' }] })
+          recordActivity(session, { ...step, status: 'running' })
           const toolStart = Date.now()
           let content: string
           let status = 'completed'
@@ -1210,7 +1283,7 @@ export function activate(context: vscode.ExtensionContext): void {
           } else if (!await approveTool(session, call.name, args)) {
             content = abortController.signal.aborted ? 'Interrompu par l’utilisateur.' : 'Refusé par l’utilisateur.'
             status = abortController.signal.aborted ? 'interrupted' : 'cancelled'
-          } else if (session !== directSession || abortController.signal.aborted) {
+          } else if (!isOpen(session) || abortController.signal.aborted) {
             content = 'Interrompu par l’utilisateur.'
             status = 'interrupted'
           } else {
@@ -1261,9 +1334,9 @@ export function activate(context: vscode.ExtensionContext): void {
               if (/^Erreur (?:\(|MCP)/.test(content)) status = 'failed'
             }
           }
-          if (session !== directSession) return
+          if (!isOpen(session)) return
           if (extra.output === undefined && extra.readOutput === undefined) extra.output = content
-          post({ activities: [{ ...step, status, ...extra }] })
+          recordActivity(session, { ...step, status, ...extra })
           if (autoCheck && root && !finishReason && !abortController.signal.aborted) {
             if (status === 'completed' && ['write_file', 'edit_file'].includes(call.name)) checks.changed()
             if (call.name === 'project_check') checks.checked()
@@ -1273,22 +1346,22 @@ export function activate(context: vscode.ExtensionContext): void {
                 const options = { check: 'auto', tasks: plan.report.automatic }
                 const ordinal = stepOrdinal++
                 const check = { id: turnId + ':' + ordinal, runId: turnId, ordinal, ...stepFor('project_check', options, root) }
-                post({ activities: [{ ...check, status: 'running' }] })
+                recordActivity(session, { ...check, status: 'running' })
                 toolCount++
                 if (await approveTool(session, 'project_check', options)) {
                   checks.start()
                   const report = await validate('project_check', options, root, abortController.signal)
-                  post({ activities: [{ ...check, status: report.failed ? 'failed' : 'completed', output: report.output }] })
+                  recordActivity(session, { ...check, status: report.failed ? 'failed' : 'completed', output: report.output })
                   content += '\nAutomatic project_check:\n' + report.output
                   if (report.failed && checks.exhausted) finishReason = t('Limite de validation automatique atteinte. Signalez les problèmes restants.')
                   else if (report.failed) content += '\nFix relevant failures and verify again.'
                 } else if (abortController.signal.aborted) {
-                  if (session !== directSession) return
-                  post({ activities: [{ ...check, status: 'interrupted' }] })
+                  if (!isOpen(session)) return
+                  recordActivity(session, { ...check, status: 'interrupted' })
                 } else {
                   checks.stop()
                   content += '\nAutomatic validation declined. Do not retry.'
-                  post({ activities: [{ ...check, status: 'cancelled' }] })
+                  recordActivity(session, { ...check, status: 'cancelled' })
                 }
               } else checks.checked()
             }
@@ -1315,11 +1388,11 @@ export function activate(context: vscode.ExtensionContext): void {
             }
           }
         }
-        post({ messages: [{ ...assistantRow }] })
+        postTo(session, { messages: [{ ...assistantRow }] })
       }
       if (session.compactRequested) await maybeCompact(session)
     } catch (error) {
-      if (session !== directSession) return
+      if (!isOpen(session)) return
       const aborted = error && typeof error === 'object' && (error as { name?: unknown }).name === 'AbortError'
       if (session.abort?.signal.aborted || aborted) {
         finishThink?.('interrupted')
@@ -1327,7 +1400,7 @@ export function activate(context: vscode.ExtensionContext): void {
           lastRow.streaming = false
           if (!lastRow.text && !session.taskPaused) lastRow.text = t('Génération interrompue.')
           lastRow.markdownHtml = renderMarkdown(lastRow.text, session.blocks, lastRow.id, false)
-          post({ messages: [{ ...lastRow }] })
+          postTo(session, { messages: [{ ...lastRow }] })
         }
       } else {
         finishThink?.('failed')
@@ -1337,7 +1410,7 @@ export function activate(context: vscode.ExtensionContext): void {
     } finally {
       for (const shot of browserShots) delete shot.images
     }
-    if (session !== directSession) return
+    if (!isOpen(session)) return
     const files: FileReview[] = []
     try {
       if (review) files.push(...await review.finish())
@@ -1349,14 +1422,15 @@ export function activate(context: vscode.ExtensionContext): void {
         }
       }
     } catch {
-      if (session === directSession && !abortController.signal.aborted) post({ error: t('Impossible de mémoriser les modifications.') })
+      if (!abortController.signal.aborted) postTo(session, { error: t('Impossible de mémoriser les modifications.') })
     }
     if (files.length) (session.reviews ??= new Map()).set(turnId, files)
     return finishTurn(session, turnId, turnStart, failure)
   }
 
   async function finishTurn(session: DirectSession, turnId: string, turnStart: number, failure?: string): Promise<void> {
-    if (session !== directSession) return
+    await session.piQueue
+    if (!isOpen(session) || session.turnId !== turnId) return
     session.compactRequested = false
     applyModelChange(session)
     if (session.steers?.length) session.pendingQueue.unshift(...session.steers)
@@ -1365,10 +1439,17 @@ export function activate(context: vscode.ExtensionContext): void {
     session.abort = undefined
     const resume = session.resumeAfterPause
     session.resumeAfterPause = undefined
+    session.failure = failure
+    const duration = Date.now() - turnStart
+    session.durations ??= new Map()
+    session.durations.set(turnId, duration)
+    if (session.thread) session.thread.updatedAt = new Date().toISOString()
     const files = session.reviews?.get(turnId)
-    if (failure) post({ reset: true, error: failure, state: directState(), messages: session.rows, summaries: reviewCards(session) })
-    else post({ state: directState(), durations: [[turnId, Date.now() - turnStart]],
+    if (failure) showSession(session)
+    else updateSession(session, { durations: [[turnId, duration]],
       summaries: files ? [reviewSummary(turnId, files)] : undefined })
+    historyActivity(session)
+    trimBackground()
     if (session.taskPaused && resume) {
       session.pendingQueue.unshift(resume)
       return sendQueued(session)
@@ -1385,11 +1466,26 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   }
 
+  function trimBackground(): void {
+    // Garder les étapes et les revues récentes sans accumuler de workers inactifs.
+    const idle = [...background].filter(session =>
+      !session.busy && !session.taskPaused && !session.pendingQueue.length && session.piFile)
+    idle.sort((a, b) => (b.thread?.updatedAt ?? '').localeCompare(a.thread?.updatedAt ?? ''))
+    for (const session of idle.slice(3)) {
+      background.delete(session)
+      resetSandbox(session)
+    }
+  }
+
   function replaceSession(session: DirectSession): void {
-    directSession?.abort?.abort()
-    resetSandbox()
+    const previous = directSession
+    if (previous === session) return
+    if (previous?.thread && previous.turnId) background.add(previous)
+    else if (previous) resetSandbox(previous)
+    background.delete(session)
     directSession = session
-    post({ reset: true, state: directState(), messages: session.rows })
+    trimBackground()
+    showSession(session)
   }
 
   async function receive(data: WebviewMessage): Promise<unknown> {
@@ -1407,7 +1503,7 @@ export function activate(context: vscode.ExtensionContext): void {
         if (directSession?.model) {
           commands.executeCommand('setContext', 'pluginDeep.open', true)
           void watchTheos()
-          return post({ reset: true, connection: 'online', state: directState(), messages: directSession.rows || [], summaries: reviewCards(directSession) })
+          return showSession(directSession)
         }
         if (!account) {
           return post({ connection: 'offline', error: t('Connectez-vous à DeepAI pour commencer.') })
@@ -1425,7 +1521,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return
       case 'reconnect':
         if (directSession?.model) {
-          return post({ reset: true, connection: 'online', state: directState(), messages: directSession.rows || [] })
+          return showSession(directSession)
         }
         return openDirectPanel()
       case 'attach': return attach()
@@ -1453,7 +1549,7 @@ export function activate(context: vscode.ExtensionContext): void {
         } else {
           if (typeof data.text !== 'boolean') return
           session.sandboxOnly = data.text
-          if (session.sandboxOnly) void closeAllMcp()
+          if (session.sandboxOnly && ![...background].some(other => other.busy && !other.sandboxOnly)) void closeAllMcp()
         }
         const prefs = { permissionMode: session.mode, sandboxOnly: Boolean(session.sandboxOnly) }
         const write = settingsWrite.then(() => savePluginSettings(prefs))
@@ -1572,7 +1668,7 @@ export function activate(context: vscode.ExtensionContext): void {
         if (data.resume) {
           if (!session.taskPaused || session.busy) return
           if (session.pendingQueue.length) return sendQueued(session)
-          return directSend(t('Reprends la tâche interrompue là où tu en étais. Vérifie l’état actuel avant de poursuivre.'))
+          return directSend(session, t('Reprends la tâche interrompue là où tu en étais. Vérifie l’état actuel avant de poursuivre.'))
         }
         if (session.busy && data.target === session.turnId) {
           session.taskPaused = true
@@ -1601,18 +1697,22 @@ export function activate(context: vscode.ExtensionContext): void {
         return post({ state: directState() })
       }
       case 'newThread': {
-        if (directSession) replaceSession(newSession(directSession))
+        if (directSession?.model) replaceSession(newSession(directSession))
         return
       }
       case 'history': {
+        const session = directSession
         const threads = await listPiSessions(currentFolder())
-        return post({ history: threads, fromClock: true })
+        if (session === directSession) post({ history: threads, fromClock: true })
+        return
       }
       case 'selectThread': {
         const session = directSession
         const cwd = currentFolder()
-        if (!session || !cwd || typeof data.text !== 'string' || !/^[\w.-]+\.jsonl$/.test(data.text)) return
-        if (session.piFile === join(piSessionsDir(cwd), data.text)) return
+        if (!session || typeof data.text !== 'string' || !/^[\w.-]+\.jsonl$/.test(data.text)) return
+        const live = findThread(cwd, data.text)
+        if (live) return replaceSession(live)
+        if (!cwd) return
         const next = newSession(session)
         const loaded = await loadPiSessionFile(next, piSessionsDir(cwd), data.text, cwd).catch(() => false)
         if (session !== directSession) return
@@ -1623,10 +1723,20 @@ export function activate(context: vscode.ExtensionContext): void {
       case 'confirmDelete': {
         const session = directSession
         const cwd = currentFolder()
-        if (!cwd || typeof data.text !== 'string' || !/^[\w.-]+\.jsonl$/.test(data.text)) return
-        const file = join(piSessionsDir(cwd), data.text)
-        try { await unlink(file) } catch { return }
-        if (session === directSession && session?.piFile === file) return replaceSession(newSession(session))
+        if (typeof data.text !== 'string' || !/^[\w.-]+\.jsonl$/.test(data.text)) return
+        const target = findThread(cwd, data.text)
+        if (target?.busy) return historyActivity(target)
+        const file = target ? target.piFile : cwd && join(piSessionsDir(cwd), data.text)
+        if (file) {
+          try { await unlink(file) } catch { return }
+        }
+        if (target) {
+          background.delete(target)
+          resetSandbox(target)
+          target.thread = undefined
+          if (target === directSession) return replaceSession(newSession(target))
+        }
+        if (session !== directSession) return
         return post({ state: directState() })
       }
       case 'send': case 'queue': case 'steer': {
@@ -1649,7 +1759,7 @@ export function activate(context: vscode.ExtensionContext): void {
           else directSession.pendingQueue.push(item)
           return post({ sent: true, state: directState() })
         }
-        return directSend(text, image)
+        return directSend(directSession, text, image)
       }
     }
   }
@@ -1665,7 +1775,10 @@ export function activate(context: vscode.ExtensionContext): void {
       const nonce = randomBytes(18).toString('base64')
       const asset = (name: string): string => web.asWebviewUri(Uri.joinPath(media, name)).toString()
       const listener = web.onDidReceiveMessage((data: WebviewMessage) => {
-        receive(data).catch(() => post({ error: 'Action refusée ou interrompue. Vérifiez la conversation avant de réessayer.' }))
+        const session = directSession
+        return receive(data).catch(() => {
+          if (session === directSession) post({ error: 'Action refusée ou interrompue. Vérifiez la conversation avant de réessayer.' })
+        })
       })
       const visibility = current.onDidChangeVisibility(() => { void watchTheos() })
       current.onDidDispose(() => {
@@ -1695,7 +1808,7 @@ export function activate(context: vscode.ExtensionContext): void {
   register('deepaiModels', deepaiModels)
   register('resetSandbox', () => {
     if (directSession?.busy || !directSession?.sandbox) return
-    resetSandbox()
+    resetSandbox(directSession)
     return window.showInformationMessage(t('Copie en mémoire réinitialisée.'))
   })
   register('sandboxDiff', async () => {

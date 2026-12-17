@@ -1202,15 +1202,17 @@ function toggleAccountMenu() {
   accountMenu.hidden = false
 }
 
-function setHistoryActivity(row, busy) {
+function setHistoryActivity(row, { busy, pending }) {
   const select = row.querySelector('.thread')
   const remove = row.querySelector('.delete-thread')
   const title = select.querySelector('span').textContent
-  select.title = busy ? title + ' · ' + t('Conversation en cours') : title
+  const status = t(pending ? 'Approbation requise' : 'Conversation en cours')
+  row.classList.toggle('needs-approval', Boolean(busy && pending))
+  select.title = busy ? title + ' · ' + status : title
   select.setAttribute('aria-label', [select.title, select.querySelector('time').textContent].filter(Boolean).join(' · '))
   remove.disabled = busy
   if (busy) row.classList.remove('confirming')
-  remove.title = t(busy ? 'Conversation en cours' : 'Supprimer définitivement')
+  remove.title = busy ? status : t('Supprimer définitivement')
   remove.setAttribute('aria-label', remove.title + ' · ' + title)
 }
 
@@ -1228,7 +1230,7 @@ function toggleHistory(threads, fromClock) {
     select.setAttribute('aria-current', String(thread.selected))
     if (thread.updatedAt) select.querySelector('time').textContent = new Date(thread.updatedAt)
       .toLocaleDateString(document.documentElement.lang, { day: 'numeric', month: 'short' })
-    setHistoryActivity(row, thread.busy)
+    setHistoryActivity(row, thread)
     select.onclick = () => { closeHistory(); post('selectThread', thread.id) }
     const remove = row.querySelector('.delete-thread')
     const confirm = row.querySelector('.confirm-delete')
@@ -1707,9 +1709,9 @@ window.addEventListener('message', ({ data }) => {
   if (data.paths) return showPaths(data)
   if (data.history) return toggleHistory(data.history, data.fromClock)
   if (data.historyActivity) {
-    const { id, busy } = data.historyActivity
+    const { id } = data.historyActivity
     const row = historyPanel.querySelector('[data-thread="' + CSS.escape(id) + '"]')
-    if (row) setHistoryActivity(row, busy)
+    if (row) setHistoryActivity(row, data.historyActivity)
     return
   }
   if (data.queueDraft) {

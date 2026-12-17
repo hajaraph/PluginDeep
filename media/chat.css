@@ -70,10 +70,11 @@ header { justify-content:space-between; gap:6px; padding:7px 14px 7px 7px; borde
 #history div:has([aria-current=true]) { background:var(--glass-light); color:var(--accent) }
 .thread { flex:1; justify-content:space-between; text-align:left; padding:8px }
 .thread time { color:var(--subtle); font-size:.88em; flex:none }
-.delete-thread { color:var(--subtle) }
-.delete-thread:disabled { opacity:1; width:30px; height:26px }
+.delete-thread { flex:none; width:30px; height:26px; color:var(--subtle) }
+.delete-thread:disabled { opacity:1 }
 .delete-thread:disabled svg { display:none }
 .delete-thread:disabled::before { width:13px; height:13px; --accent:var(--vscode-charts-blue,#47bbdc) }
+.needs-approval .delete-thread:disabled::before { --accent:var(--vscode-editorWarning-foreground,#e5a550) }
 .delete-thread:hover:enabled { color:var(--vscode-errorForeground) }
 #history .confirming .delete-thread,#history div:not(.confirming) :is(.confirm-delete,.cancel-delete) { display:none }
 .confirm-delete { color:var(--vscode-errorForeground,#f48771) }
@@ -296,7 +297,7 @@ details.progress[open] > summary::before { transform:rotate(90deg) }
   body:not(.vscode-reduce-motion) #activity-toggle svg,
   body:not(.vscode-reduce-motion) .activity-details.interactive summary::after { transition:transform 180ms var(--ease-out) }
   body:not(.vscode-reduce-motion) #activity-toggle[aria-expanded=true] ~ #steps { animation:reveal 150ms var(--ease-out) }
-  body:not(.vscode-reduce-motion) .delete-thread:disabled::before,
+  body:not(.vscode-reduce-motion) #history div:not(.needs-approval) .delete-thread:disabled::before,
   body:not(.vscode-reduce-motion,.pending) #activity-toggle[aria-expanded=true] ~ #steps li[data-status=running]::before { animation:spin 1s linear infinite }
   body:not(.vscode-reduce-motion) #steps li,body:not(.vscode-reduce-motion) #steps li > svg { transition:color 180ms var(--ease-out) }
   body:not(.vscode-reduce-motion) #steps li:last-child > svg.enter { animation:step-icon 210ms var(--ease-out) }
